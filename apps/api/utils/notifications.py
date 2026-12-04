@@ -2,7 +2,7 @@
 from __future__ import annotations
 from apps.api.utils.time import utc_now
 from datetime import datetime
-from typing import Dict, Any, List, Tuple, Set
+from typing import Callable, Dict, Any, List, Optional, Tuple, Set
 from flask import current_app
 from sqlalchemy import or_
 
@@ -10,6 +10,7 @@ from apps.api import db
 from apps.api.models.announcement import get_announcement_municipality_audience_ids
 from apps.api.models.notification import NotificationOutbox
 from apps.api.models.user import User
+from apps.api.utils import n8n
 from apps.api.utils.zambales_scope import (
     ZAMBALES_MUNICIPALITY_IDS,
     is_valid_zambales_municipality,
@@ -53,12 +54,17 @@ def queue_notification_for_user(
     payload: Dict[str, Any],
     dedupe_extra: str | None = None,
     schedule_at: datetime | None = None,
+    delivery_id: str | None = None,
 ) -> str:
-    """Queue a single notification respecting user preferences."""
+    """Queue a single notification respecting user preferences.
+
+    A 'webhook' row (n8n add-on) replaces the built-in email, so it follows
+    the same email preference checks.
+    """
     if not user:
         return 'skipped_no_user'
 
-    if channel == 'email':
+    if channel in ('email', 'webhook'):
         if not _prefers_email(user):
             return 'skipped_email_disabled'
         if not (payload.get('to_email') or getattr(user, 'email', None)):
@@ -86,9 +92,46 @@ def queue_notification_for_user(
         attempts=0,
         next_attempt_at=schedule_at or utc_now(),
         dedupe_key=dedupe_key,
+        delivery_id=delivery_id,
     )
     db.session.add(entry)
     return 'queued'
+
+
+def _queue_resident_email(
+    user: User,
+    event_type: str,
+    entity_id: int | None,
+    email_payload: Dict[str, Any],
+    *,
+    dedupe_extra: str | None = None,
+    schedule_at: datetime | None = None,
+    n8n_event: Optional[Callable[[str], Dict[str, Any]]] = None,
+) -> str:
+    """Queue the resident's email update: built-in, or handed to n8n.
+
+    With the n8n add-on off this is exactly the built-in email row. With it
+    on, one 'webhook' row is queued instead; it keeps the built-in email as
+    the fallback, sent only if n8n fails or never reports back.
+    """
+    if n8n_event is None or not n8n.is_enabled():
+        return queue_notification_for_user(
+            user, 'email', event_type, entity_id, email_payload,
+            dedupe_extra=dedupe_extra, schedule_at=schedule_at,
+        )
+    delivery_id = n8n.new_delivery_id()
+    payload = {
+        'webhook': n8n_event(delivery_id),
+        'fallback_email': {
+            'subject': email_payload.get('subject'),
+            'body': email_payload.get('body'),
+            'dedupe_extra': f"{dedupe_extra}:fallback" if dedupe_extra else 'fallback',
+        },
+    }
+    return queue_notification_for_user(
+        user, 'webhook', event_type, entity_id, payload,
+        dedupe_extra=dedupe_extra, schedule_at=schedule_at, delivery_id=delivery_id,
+    )
 
 
 def _doc_status_templates(new_status: str, req, doc_name: str, reason: str | None = None) -> Tuple[str, str]:
@@ -132,13 +175,17 @@ def queue_document_request_created(user: User, req, doc_name: str) -> Dict[str, 
     sms_message = f"{doc_name} request received. Ref: {getattr(req, 'request_number', '')}. We'll update you once it's processing."
     schedule_at = utc_now()
 
-    email_state = queue_notification_for_user(
+    email_state = _queue_resident_email(
         user,
-        'email',
         event_type,
         getattr(req, 'id', None),
         {'subject': subject, 'body': body},
         schedule_at=schedule_at,
+        n8n_event=lambda delivery_id: n8n.build_document_event(
+            'document_request.created', req, doc_name,
+            old_status=None, new_status=getattr(req, 'status', None) or 'pending',
+            reason=None, delivery_id=delivery_id,
+        ),
     )
     results['queued' if email_state == 'queued' else 'skipped'] += 1
 
@@ -154,7 +201,14 @@ def queue_document_request_created(user: User, req, doc_name: str) -> Dict[str, 
     return results
 
 
-def queue_document_status_change(user: User, req, doc_name: str, new_status: str, reason: str | None = None) -> Dict[str, int]:
+def queue_document_status_change(
+    user: User,
+    req,
+    doc_name: str,
+    new_status: str,
+    reason: str | None = None,
+    old_status: str | None = None,
+) -> Dict[str, int]:
     """Queue notifications for document status transitions."""
     results = {'queued': 0, 'skipped': 0}
     status_normalized = (new_status or '').lower()
@@ -164,13 +218,17 @@ def queue_document_status_change(user: User, req, doc_name: str, new_status: str
         sms_message = f"{doc_name} request rejected: {reason}"
     event_type = 'document_request_status'
 
-    email_state = queue_notification_for_user(
+    email_state = _queue_resident_email(
         user,
-        'email',
         event_type,
         getattr(req, 'id', None),
         {'subject': subject, 'body': body},
         dedupe_extra=status_normalized,
+        n8n_event=lambda delivery_id: n8n.build_document_event(
+            'document_request.status_changed', req, doc_name,
+            old_status=old_status, new_status=status_normalized,
+            reason=reason, delivery_id=delivery_id,
+        ),
     )
     results['queued' if email_state == 'queued' else 'skipped'] += 1
 
@@ -544,12 +602,23 @@ def flush_pending_notifications(max_items: int = 50):
     delivery happens immediately without waiting for the background
     worker.  Failures are silently swallowed -- the worker will
     retry any remaining rows on its next pass.
+
+    With the n8n add-on on, webhook rows are left to its background
+    thread (woken here), so n8n is never called inside a request.
     """
+    handoff_on = False
     try:
+        handoff_on = n8n.is_enabled()
         from apps.api.utils.notification_delivery import process_batch
-        process_batch(max_items=max_items, newest_first=True)
+        process_batch(
+            max_items=max_items,
+            newest_first=True,
+            exclude_channels=('webhook',) if handoff_on else None,
+        )
     except Exception:
         try:
             db.session.rollback()
         except Exception:
             pass
+    if handoff_on:
+        n8n.wake_background_delivery()
