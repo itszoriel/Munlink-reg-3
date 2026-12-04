@@ -1,0 +1,553 @@
+{
+  "name": "MunLink resident updates",
+  "nodes": [
+    {
+      "id": "87ee20c0-ebab-510c-98c9-b88a2c0c94ba",
+      "name": "MunLink event",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "2fc4077b-abdc-5fc5-b368-77fc7ae7b2e7",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "munlink-resident-updates",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      }
+    },
+    {
+      "id": "3d4f73d3-7869-5eb0-9de2-93e5433288e5",
+      "name": "Verify signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// Check that this call really came from MunLink before doing anything.\n// MunLink signs \"timestamp.raw_body\" with HMAC-SHA256 (N8N_WEBHOOK_SECRET).\n// The secret reaches this node as the MUNLINK_WEBHOOK_SECRET environment\n// variable (compose.yaml), never through the workflow file.\nconst crypto = require('crypto');\n\nconst item = $input.first();\nconst headers = item.json.headers || {};\nconst timestamp = String(headers['x-munlink-timestamp'] || '');\nconst signature = String(headers['x-munlink-signature'] || '');\nconst secret = String($env.MUNLINK_WEBHOOK_SECRET || '');\nconst reject = (reason) => [{ json: { valid: false, reason } }];\n\n// The Webhook node's \"Raw Body\" option keeps the exact bytes MunLink signed.\nlet raw = null;\nif (item.binary && item.binary.data) {\n  try {\n    raw = (await this.helpers.getBinaryDataBuffer(0, 'data')).toString('utf8');\n  } catch (error) {\n    raw = Buffer.from(item.binary.data.data || '', 'base64').toString('utf8');\n  }\n}\nif (raw === null) {\n  // Raw Body switched off: MunLink sends compact JSON, so this rebuilds the same bytes.\n  raw = JSON.stringify(item.json.body);\n}\n\nif (secret.length < 32) return reject('MUNLINK_WEBHOOK_SECRET is missing in n8n');\nconst age = Math.abs(Date.now() / 1000 - Number(timestamp));\nif (!timestamp || !Number.isFinite(age) || age > 300) return reject('timestamp missing or older than 5 minutes');\n\nconst expected = 'sha256=' + crypto.createHmac('sha256', secret).update(timestamp + '.' + raw, 'utf8').digest('hex');\nconst given = Buffer.from(signature, 'utf8');\nconst wanted = Buffer.from(expected, 'utf8');\nif (given.length !== wanted.length || !crypto.timingSafeEqual(given, wanted)) {\n  return reject('signature does not match');\n}\n\nreturn [{ json: { valid: true, event: JSON.parse(raw) } }];\n"
+      }
+    },
+    {
+      "id": "85a4beb5-762a-5f98-9b24-ad11adc65711",
+      "name": "Signature OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        440,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "41d2f40d-d316-5601-b4d2-dba88bdd3a00",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "f58d49a8-ae35-5f5e-8a05-a28b719b3514",
+      "name": "Reject (401)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        460
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\"error\": \"invalid signature\"}",
+        "options": {
+          "responseCode": 401
+        }
+      }
+    },
+    {
+      "id": "a3dd8260-a5ee-519f-8186-6703a63a918f",
+      "name": "Accept (202)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        200
+      ],
+      "parameters": {
+        "respondWith": "noData",
+        "options": {
+          "responseCode": 202
+        }
+      }
+    },
+    {
+      "id": "e2799aa9-f1e9-513e-8cb4-5102e966fc99",
+      "name": "Event type",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        880,
+        200
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "3c1ca1a3-c184-5c14-ae2e-7667a9337cba",
+                    "leftValue": "={{ $json.event.event }}",
+                    "rightValue": "document_request.created",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "created"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "024b5564-b97e-52da-9cdf-b6725aaef740",
+                    "leftValue": "={{ $json.event.event }}",
+                    "rightValue": "document_request.status_changed",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "status changed"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "unknown event"
+        }
+      }
+    },
+    {
+      "id": "4db3ed3b-c8c1-56de-9a85-f7fbfc91c43e",
+      "name": "Write message",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.5,
+      "position": [
+        1120,
+        200
+      ],
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "promptType": "define",
+        "text": "=Write a short, friendly update for a resident of {{ $json.event.municipality }}, Zambales, about their document request.\n\nFacts (use only these):\n- Document: {{ $json.event.request.document_type }}\n- Status: {{ $json.event.request.status_label }}\n- How they get it: {{ $json.event.request.delivery_method === 'digital' ? 'a digital copy they download from MunLink' : 'pickup at the office' }}\n- Reason from the office (only when not approved): {{ $json.event.request.rejection_reason || 'none' }}\n\nRules:\n- 2 to 4 sentences of simple English. No greeting and no sign-off; those are added for you.\n- Do not invent dates, times, fees, requirements, office hours, names or next steps that are not in the facts.\n- If the status is \"Not approved\", say so kindly, give the reason if there is one, and suggest checking MunLink for details.\n- End by saying they can see the details under My Requests in MunLink."
+      },
+      "notes": "Gets only document type, status label, delivery method, municipality and rejection reason. Never the name or email."
+    },
+    {
+      "id": "abdba894-134c-5f55-b02f-513262d136ce",
+      "name": "Google Gemini Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        1120,
+        420
+      ],
+      "parameters": {
+        "modelName": "models/gemini-2.5-flash",
+        "options": {
+          "temperature": 0.3,
+          "maxOutputTokens": 300
+        }
+      },
+      "notes": "Credential: Google Gemini(PaLM) API. Pick the current Flash model from the list."
+    },
+    {
+      "id": "0d98651f-e050-5333-b121-88e4c3dc2c92",
+      "name": "Compose email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1400,
+        120
+      ],
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "jsCode": "// Wrap the AI text in a plain-text email. The AI never saw the name or email.\nconst event = $('Verify signature').first().json.event;\nconst message = String($input.first().json.text || '').trim();\nif (!message) {\n  throw new Error('Gemini returned no text');\n}\n\nconst request = event.request;\nconst body = [\n  `Hi ${event.resident.first_name || 'Resident'},`,\n  '',\n  message,\n  '',\n  `Reference number: ${request.reference_number}`,\n  `Document: ${request.document_type}`,\n  `Status: ${request.status_label}`,\n  '',\n  `See your requests: ${event.links.my_requests}`,\n  '',\n  'MunLink (automated message, please do not reply)',\n].join('\\n');\n\nreturn [{\n  json: {\n    to: event.resident.email,\n    subject: `MunLink: ${request.document_type} request - ${request.status_label}`,\n    body,\n  },\n}];\n"
+      }
+    },
+    {
+      "id": "1d31c1f5-a092-5098-99fb-07d2f4dfcc25",
+      "name": "Send email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1640,
+        60
+      ],
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "sendTo": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.body }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "notes": "Credential: Gmail OAuth2 for the project Gmail account."
+    },
+    {
+      "id": "fc4c18d7-af04-53dd-a28c-7128a6a5869f",
+      "name": "Report delivered",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1880,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.MUNLINK_CALLBACK_URL }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ delivery_id: $('Verify signature').first().json.event.event_id, status: 'delivered', channel: 'gmail' }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "notes": "Credential: Header Auth named \"MunLink callback\" (Name X-N8N-Callback-Secret, Value = N8N_CALLBACK_SECRET)."
+    },
+    {
+      "id": "74ca93a0-87ed-5b12-b759-3d5a5632421b",
+      "name": "Report failed",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1880,
+        360
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.MUNLINK_CALLBACK_URL }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ delivery_id: $('Verify signature').first().json.event.event_id, status: 'failed', error: String(($json.error && ($json.error.message || $json.error)) || 'n8n step failed').slice(0, 300) }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "notes": "Credential: Header Auth named \"MunLink callback\" (Name X-N8N-Callback-Secret, Value = N8N_CALLBACK_SECRET)."
+    },
+    {
+      "id": "7d4ebbfd-89b5-5493-8d66-997ba21650ce",
+      "name": "Log to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2120,
+        180
+      ],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": ""
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Log"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $now.toISO() }}",
+            "event": "={{ $('Verify signature').first().json.event.event }}",
+            "reference_number": "={{ $('Verify signature').first().json.event.request.reference_number }}",
+            "status": "={{ $('Verify signature').first().json.event.request.new_status }}",
+            "result": "={{ $json.status || 'callback not confirmed' }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "timestamp",
+              "displayName": "timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "event",
+              "displayName": "event",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "reference_number",
+              "displayName": "reference_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "result",
+              "displayName": "result",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "notes": "Credential: Google Sheets OAuth2. Sheet tab \"Log\" with headers: timestamp, event, reference_number, status, result. No names or emails."
+    }
+  ],
+  "connections": {
+    "MunLink event": {
+      "main": [
+        [
+          {
+            "node": "Verify signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify signature": {
+      "main": [
+        [
+          {
+            "node": "Signature OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signature OK?": {
+      "main": [
+        [
+          {
+            "node": "Accept (202)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject (401)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Accept (202)": {
+      "main": [
+        [
+          {
+            "node": "Event type",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Event type": {
+      "main": [
+        [
+          {
+            "node": "Write message",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Write message",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Report failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Write message",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write message": {
+      "main": [
+        [
+          {
+            "node": "Compose email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Report failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compose email": {
+      "main": [
+        [
+          {
+            "node": "Send email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Report failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send email": {
+      "main": [
+        [
+          {
+            "node": "Report delivered",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Report failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Report delivered": {
+      "main": [
+        [
+          {
+            "node": "Log to Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Report failed": {
+      "main": [
+        [
+          {
+            "node": "Log to Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

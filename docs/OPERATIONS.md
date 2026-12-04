@@ -63,6 +63,19 @@ python scripts/notification_worker.py --once
 
 The API also performs inline delivery attempts. Running the worker is still recommended so transient failures are retried.
 
+### n8n add-on (optional, local only)
+
+With `N8N_WEBHOOK_ENABLED=true` (plus `N8N_WEBHOOK_URL`, `N8N_WEBHOOK_SECRET` and `N8N_CALLBACK_SECRET`, both 32+ characters), document request emails are handed to an n8n workflow through `webhook` rows on the same outbox. The API delivers those rows from a background thread that starts with its first request, so `python app.py` alone handles retries, fallbacks and callback timeouts. The inline flush never calls n8n. If n8n fails, is unreachable after 5 attempts, or doesn't call back within `N8N_CALLBACK_TIMEOUT_MINUTES`, the built-in email is queued once.
+
+To inspect hand-offs:
+
+```sql
+SELECT id, status, attempts, last_error, callback_status, callback_at
+FROM notification_outbox WHERE channel = 'webhook' ORDER BY id DESC LIMIT 20;
+```
+
+Setup, the workflow and an end-to-end test are in [integrations/n8n/README.md](../integrations/n8n/README.md). Render never sets these variables, so production keeps the add-on off.
+
 ### SMS maintenance
 
 SMS delivery is currently paused because the PhilSMS account has no available credits. Keep `SMS_MAINTENANCE_MODE=true` so the API skips SMS attempts and the resident profile reports maintenance. After replenishing credits, configure a production API key, set `SMS_PROVIDER=philsms`, and set `SMS_MAINTENANCE_MODE=false`.
