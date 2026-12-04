@@ -42,6 +42,7 @@ data/        Region 3 reference data
 public/      Shared static assets
 scripts/     Windows development helpers
 docs/        Maintained technical documentation
+integrations/n8n/  Optional n8n add-on (workflow and setup guide)
 ```
 
 ## Requirements
@@ -123,6 +124,7 @@ Start with [env.example.txt](env.example.txt). Common integration groups are:
 - SMS: `SMS_PROVIDER`, `SMS_MAINTENANCE_MODE`, `PHILSMS_API_KEY`, `PHILSMS_SENDER_ID`, `PHILSMS_BASE_URL`
 - Storage: `SUPABASE_URL`, `SUPABASE_KEY`, `SUPABASE_SERVICE_KEY`
 - Payments: `MANUAL_QR_*` (QR Ph image, account name and number shown to residents)
+- Optional n8n add-on (local only, off by default): `N8N_WEBHOOK_ENABLED`, `N8N_WEBHOOK_URL`, `N8N_WEBHOOK_SECRET`, `N8N_CALLBACK_SECRET`, `N8N_CALLBACK_TIMEOUT_MINUTES`; see [integrations/n8n](integrations/n8n/README.md)
 
 Frontend `VITE_*` values are normally embedded at build time. The admin container also supports runtime `VITE_PUBLIC_SITE_URL` injection through `/env-config.js`.
 

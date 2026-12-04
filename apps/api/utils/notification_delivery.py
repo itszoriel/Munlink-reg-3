@@ -3,17 +3,21 @@
 Shared by both the inline flush (called after admin actions) and the
 background notification_worker.py.  Row-level locking (FOR UPDATE SKIP
 LOCKED on Postgres) ensures that concurrent callers never double-deliver.
+
+'webhook' rows belong to the optional n8n add-on (apps/api/utils/n8n.py).
+The inline flush leaves them to the add-on's background thread.
 """
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Dict, Any, List
+from typing import Dict, Any, Iterable, List
 
 from sqlalchemy import or_
 
 from apps.api import db
 from apps.api.models.notification import NotificationOutbox
 from apps.api.models.user import User
+from apps.api.utils import n8n
 from apps.api.utils.email_sender import _send_email
 from apps.api.utils.sms_provider import normalize_sms_number, send_sms
 from apps.api.utils.time import utc_now
@@ -76,6 +80,36 @@ def _process_email_item(item: NotificationOutbox, user: User | None, max_attempt
         _mark_sent(item)
     except Exception as exc:
         _mark_failed(item, str(exc), max_attempts)
+
+
+# -- n8n webhook delivery (hand-off) ------------------------------------------
+
+def _process_webhook_item(item: NotificationOutbox, user: User | None, max_attempts: int):
+    """Hand one event to n8n; fall back to the built-in email once it gives up."""
+    if not user:
+        _mark_skipped(item, 'user_missing')
+        return
+    if not getattr(user, 'email', None):
+        _mark_skipped(item, 'missing_email')
+        return
+    if getattr(user, 'notify_email_enabled', True) is False:
+        _mark_skipped(item, 'email_disabled')
+        return
+    if not n8n.is_enabled():
+        # The add-on was switched off after this row was queued.
+        _mark_skipped(item, 'n8n_disabled')
+        n8n.queue_fallback_email(item, user)
+        return
+    try:
+        handed_off, error = n8n.post_event(item, user)
+    except Exception as exc:  # never let one row stop the batch
+        handed_off, error = False, f"n8n hand-off error ({type(exc).__name__})"
+    if handed_off:
+        n8n.mark_handed_off(item)
+        return
+    _mark_failed(item, error or 'n8n_failed', max_attempts)
+    if item.status == 'failed':
+        n8n.queue_fallback_email(item, user)
 
 
 # -- SMS delivery -------------------------------------------------------------
@@ -170,6 +204,8 @@ def process_batch(
     lease_seconds: int = 300,
     max_attempts: int = MAX_ATTEMPTS_DEFAULT,
     newest_first: bool = False,
+    channels: Iterable[str] | None = None,
+    exclude_channels: Iterable[str] | None = None,
 ) -> int:
     """Claim and deliver pending notification rows.
 
@@ -180,6 +216,9 @@ def process_batch(
         newest_first: When True, prioritize recently created rows so
             that an inline flush delivers just-queued notifications
             even when older pending rows exist in the backlog.
+        channels: Only claim rows on these channels (default: all).
+        exclude_channels: Never claim rows on these channels. The inline
+            flush excludes 'webhook' so n8n is never called in a request.
 
     Flow:
       1. Recover abandoned claims (stale 'processing' rows past lease).
@@ -197,6 +236,14 @@ def process_batch(
     ).update({'status': 'pending'}, synchronize_session=False)
     db.session.commit()
 
+    only = set(channels) if channels is not None else None
+    skip = set(exclude_channels or ())
+    # n8n hand-offs with no callback in time get their fallback email queued
+    # here, so it goes out in this batch when email rows are included.
+    if (only is None or 'webhook' in only) and 'webhook' not in skip:
+        if n8n.queue_timed_out_fallbacks():
+            now = utc_now()
+
     # Step 2: Claim rows with row-level locking
     q = NotificationOutbox.query.filter(
         NotificationOutbox.status == 'pending',
@@ -204,7 +251,12 @@ def process_batch(
             NotificationOutbox.next_attempt_at == None,
             NotificationOutbox.next_attempt_at <= now,
         ),
-    ).order_by(
+    )
+    if only is not None:
+        q = q.filter(NotificationOutbox.channel.in_(sorted(only)))
+    if skip:
+        q = q.filter(NotificationOutbox.channel.notin_(sorted(skip)))
+    q = q.order_by(
         NotificationOutbox.attempts.asc(),
         NotificationOutbox.created_at.desc() if newest_first else NotificationOutbox.created_at.asc(),
     )
@@ -241,6 +293,8 @@ def process_batch(
             _process_email_item(item, user_map.get(item.resident_id), max_attempts)
         elif item.channel == 'sms':
             sms_items.append(item)
+        elif item.channel == 'webhook':
+            _process_webhook_item(item, user_map.get(item.resident_id), max_attempts)
         else:
             _mark_skipped(item, 'unknown_channel')
 

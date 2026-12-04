@@ -3295,6 +3295,7 @@ def generate_document_request_pdf(request_id: int):
         abs_path, rel_path, pdf_bytes = generate_document_pdf(req, doc_type, user, admin_user=admin_user)
 
         req.document_file = rel_path
+        status_before_pdf = (req.status or 'pending').lower()
         # Retain existing behavior for digital requests: set ready after generation,
         # but defer final completion to an explicit action.
         req.status = 'ready'
@@ -3323,7 +3324,8 @@ def generate_document_request_pdf(request_id: int):
                 req,
                 doc_type.name if hasattr(doc_type, 'name') else 'Document',
                 'ready',
-                None
+                None,
+                old_status=status_before_pdf,
             )
             db.session.commit()
             flush_pending_notifications()
@@ -3902,7 +3904,8 @@ def update_document_request_status(request_id: int):
                     req,
                     doc_type.name if hasattr(doc_type, 'name') else 'Document',
                     new_status,
-                    req.rejection_reason or notes or ''
+                    req.rejection_reason or notes or '',
+                    old_status=prev_status,
                 )
                 db.session.commit()
                 flush_pending_notifications()
@@ -4199,7 +4202,8 @@ def admin_ready_for_pickup(request_id: int):
                     req,
                     doc_type.name if hasattr(doc_type, 'name') else 'Document',
                     'ready',
-                    None
+                    None,
+                    old_status=current,
                 )
                 db.session.commit()
                 flush_pending_notifications()

@@ -282,6 +282,10 @@ def create_app(config_class=Config):
     app.register_blueprint(superadmin_bp)
     app.register_blueprint(internal_bp)
 
+    # Optional n8n add-on: background hand-off of resident emails (off by default).
+    from apps.api.utils import n8n as n8n_addon
+    n8n_addon.init_app(app)
+
     # Health check endpoint
     @app.route('/health', methods=['GET'])
     def health_check():

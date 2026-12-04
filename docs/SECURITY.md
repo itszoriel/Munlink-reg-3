@@ -61,6 +61,17 @@
 - The anon key (`SUPABASE_KEY`) is not used; leave it empty. The service key stays on the API only.
 - `apps/api/tests/test_marketplace_flow.py` covers the public marketplace response: sellers appear with first name, barangay and photo only.
 
+## n8n add-on
+
+The optional add-on in [integrations/n8n](../integrations/n8n/README.md) is off by default and meant for local development.
+
+- Events to n8n are signed: `X-MunLink-Signature` is `sha256=` + HMAC-SHA256 of `timestamp + "." + raw_body` with `N8N_WEBHOOK_SECRET`. The workflow rejects bad signatures and timestamps older than 5 minutes.
+- `POST /internal/n8n/delivery-status` requires `X-N8N-Callback-Secret` (`N8N_CALLBACK_SECRET`, compared in constant time), returns 404 when the secret isn't configured, is rate limited, and writes an audit entry.
+- The payload is an allowlist (`apps/api/tests/test_n8n_webhook.py` fails if another field appears): reference number, document type, delivery method, statuses, status label, rejection reason, municipality, and the resident's first name and email. No IDs, selfies, addresses, birthdates, phone numbers, file URLs or internal IDs.
+- Gemini receives only the document type, status label, delivery method, municipality and rejection reason, never names or emails. The Gemini API's free tier may use prompts to improve Google's products; check the current terms before using real resident data.
+- The local n8n container sets `N8N_BLOCK_ENV_ACCESS_IN_NODE=false` so the signature check can read its secret; compose passes in only the two values the workflow needs.
+- The workflow file holds no credentials. Gemini, Gmail, Google Sheets and the callback secret are connected in n8n's encrypted credential store.
+
 ## Payments
 
 - Online payment is QR Ph proof review: staff compare the uploaded receipt with the treasurer account before confirming the Payment ID. There are no card payments and no payment webhooks.

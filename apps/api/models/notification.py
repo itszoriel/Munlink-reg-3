@@ -1,4 +1,4 @@
-"""Notification outbox model for email and SMS delivery."""
+"""Notification outbox model for email, SMS and n8n webhook delivery."""
 from datetime import datetime
 from apps.api.utils.time import utc_now
 try:
@@ -12,7 +12,7 @@ class NotificationOutbox(db.Model):
 
     id = db.Column(db.Integer, primary_key=True)
     resident_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
-    channel = db.Column(db.String(10), nullable=False)  # email | sms
+    channel = db.Column(db.String(10), nullable=False)  # email | sms | webhook
     event_type = db.Column(db.String(100), nullable=False)
     entity_id = db.Column(db.Integer, nullable=True)
     payload = db.Column(db.JSON, nullable=True)
@@ -24,10 +24,18 @@ class NotificationOutbox(db.Model):
     created_at = db.Column(db.DateTime, default=utc_now, nullable=False)
     updated_at = db.Column(db.DateTime, default=utc_now, onupdate=utc_now, nullable=False)
 
+    # n8n add-on (webhook rows only). delivery_id stays the same across retries
+    # and is sent as event_id / X-MunLink-Delivery-Id; n8n reports back with it.
+    delivery_id = db.Column(db.String(36), nullable=True)
+    callback_status = db.Column(db.String(20), nullable=True)  # delivered | failed | timeout
+    callback_error = db.Column(db.Text, nullable=True)
+    callback_at = db.Column(db.DateTime, nullable=True)
+
     __table_args__ = (
         db.Index('ix_notification_outbox_status_next', 'status', 'next_attempt_at'),
         db.Index('ix_notification_outbox_event', 'event_type'),
         db.Index('ix_notification_outbox_resident', 'resident_id'),
+        db.Index('ix_notification_outbox_delivery_id', 'delivery_id', unique=True),
     )
 
     def to_dict(self):
@@ -46,4 +54,8 @@ class NotificationOutbox(db.Model):
             'dedupe_key': self.dedupe_key,
             'created_at': self.created_at.isoformat() if self.created_at else None,
             'updated_at': self.updated_at.isoformat() if self.updated_at else None,
+            'delivery_id': self.delivery_id,
+            'callback_status': self.callback_status,
+            'callback_error': self.callback_error,
+            'callback_at': self.callback_at.isoformat() if self.callback_at else None,
         }

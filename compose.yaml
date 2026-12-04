@@ -23,5 +23,38 @@ services:
       timeout: 3s
       retries: 10
 
+  # Optional n8n add-on (integrations/n8n/README.md). It only starts with its
+  # profile, so plain `docker compose up -d` still starts just the database:
+  #
+  #   docker compose --profile n8n up -d     # editor: http://localhost:5678
+  #
+  # MunLink reaches n8n at http://localhost:5678/webhook/...; n8n reaches the
+  # API on your computer at http://host.docker.internal:5000.
+  n8n:
+    image: n8nio/n8n:3.4.3
+    container_name: munlink-n8n
+    profiles: ["n8n"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5678:5678"
+    environment:
+      GENERIC_TIMEZONE: Asia/Manila
+      TZ: Asia/Manila
+      N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      # The "Verify signature" Code node needs crypto and two env values.
+      # Unblocking $env lets workflows read this container's environment, so
+      # only these values are passed in. Keep this n8n on your own computer.
+      NODE_FUNCTION_ALLOW_BUILTIN: crypto
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      # Same value as N8N_WEBHOOK_SECRET in the repo-root .env (compose reads it).
+      MUNLINK_WEBHOOK_SECRET: ${N8N_WEBHOOK_SECRET:-}
+      MUNLINK_CALLBACK_URL: http://host.docker.internal:${PORT:-5000}/internal/n8n/delivery-status
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - munlink-n8n-data:/home/node/.n8n
+
 volumes:
   munlink-pgdata:
+  munlink-n8n-data:
