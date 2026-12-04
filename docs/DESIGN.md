@@ -51,14 +51,17 @@ Do not use color alone to communicate status. Pair it with a label or icon.
 - Buttons: `.btn-primary` (solid navy), `.btn-secondary` (white, slate border), `.btn-ghost`, `.btn-danger`. Destructive row actions carry a text label, not just an icon.
 - Cards: `rounded-lg`, `border-slate-200`, white, at most `shadow-sm`. Interactive cards change border colour on hover; they never move.
 - Page headers: title, one line of context and at most two actions. Admin home pages start with the work queue (counts that link to filtered lists, oldest waiting first), not greetings or vanity totals. Never show a control that is not wired to real data.
-- Request status for residents uses the four stages in `apps/web/src/lib/requestStatus.ts` (Received, Being processed, Ready, Released) in both languages; never print raw status values.
+- Request status for residents uses the steps in `apps/web/src/lib/requestStatus.ts`: pickup is Received, Being processed, Ready for pickup, Claimed; a digital copy is Received, Being processed, Released (downloadable from then on) in both languages; never print raw status values.
 - Claim stub: navy header band, QR on the left, request number in tabular figures, "Claim at", "When" and "Bring". Admins print the same information as claim slips.
 - Photos are real Zambales places (`public/landmarks/zambales/`) as WebP under about 200 KB. Prefer text on a solid navy panel beside the photo over a scrim on top of it. Load decorative panel photos only at the breakpoint where they are visible.
 - Each municipality's seal lives at `public/logos/municipalities/zambales/<slug>/seal.webp`; the provincial seal at `public/logos/provinces/zambales.png` is the brand mark.
 - Status: use the existing pill and badge patterns.
-- Loading: prefer skeletons for content and spinners for short actions.
+- Loading: skeletons from `@munlink/ui` (`SkeletonGrid`, `SkeletonList`, `SkeletonTable`, `SkeletonStats`) shaped like the content, never a page spinner or "Loading..." text. Spinners only inside a button for a short action.
+- Refresh: data comes from `useCachedFetch`, which keeps what is on screen and reloads quietly when the tab regains focus; work queues also pass `refreshInterval`. Show `RefreshBar` while a background reload runs.
+- Uploads: always `MediaPicker` from `@munlink/ui` (tap or drag, paste, thumbnails, reorder with the first photo as cover, remove, on-device shrinking). One picker with `max={1}` per required document, so files line up with their labels.
+- Toolbars: search, filter chips and selects share one height (40 px admin, 44 px resident) and the `rounded-md` radius. Tabs are a single segmented control with counts of what is waiting.
 - Empty states: explain what is absent and offer one clear next action when available.
-- Modals: trap focus, support Escape, label the dialog, and restore focus on close.
+- Modals: use the shared `Modal` and `ModalActions` from `@munlink/ui`: a bottom sheet on phones, a centred dialog from `sm` up, header and action bar pinned, body scrolling. It traps focus, supports Escape, labels the dialog, restores focus on close, and pass `busy` while saving so it cannot be dismissed mid-save. No hand-rolled `fixed inset-0` dialogs.
 
 ## Motion
 

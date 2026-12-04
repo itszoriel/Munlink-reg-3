@@ -14,7 +14,7 @@ class Item(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     
     # Owner Information
-    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
     
     # Item Details
     title = db.Column(db.String(200), nullable=False)
@@ -34,7 +34,7 @@ class Item(db.Model):
     
     # Location
     municipality_id = db.Column(db.Integer, db.ForeignKey('municipalities.id'), nullable=False)
-    barangay_id = db.Column(db.Integer, db.ForeignKey('barangays.id'), nullable=True)
+    barangay_id = db.Column(db.Integer, db.ForeignKey('barangays.id'), nullable=True, index=True)
     pickup_location = db.Column(db.String(200), nullable=True)
     
     # Images (stored as JSON array of paths)
@@ -77,7 +77,7 @@ class Item(db.Model):
     def __repr__(self):
         return f'<Item {self.title}>'
     
-    def to_dict(self, include_user=False):
+    def to_dict(self, include_user=False, include_seller_email=False):
         """Convert item to dictionary."""
         data = {
             'id': self.id,
@@ -107,14 +107,22 @@ class Item(db.Model):
         }
         
         if include_user and self.user:
-            data['user'] = self.user.to_dict()
-            data['seller'] = {
+            # Listings are public (guests can browse), so only a seller card is
+            # shared: no email, phone, birth date or account details. Admin
+            # moderation asks for the email explicitly.
+            seller = {
                 'id': self.user.id,
+                'username': self.user.username,
                 'first_name': self.user.first_name,
                 'last_name': self.user.last_name,
-                'username': self.user.username,
-                'email': self.user.email
+                'profile_picture': self.user.profile_picture,
+                'barangay_name': self.user.barangay.name if getattr(self.user, 'barangay', None) else None,
+                'member_since': self.user.created_at.isoformat() if self.user.created_at else None,
             }
+            if include_seller_email:
+                seller['email'] = self.user.email
+            data['user'] = seller
+            data['seller'] = seller
         
         return data
 
@@ -126,7 +134,7 @@ class Transaction(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     
     # Related Item and Users
-    item_id = db.Column(db.Integer, db.ForeignKey('items.id'), nullable=False)
+    item_id = db.Column(db.Integer, db.ForeignKey('items.id'), nullable=False, index=True)
     buyer_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)  # or borrower/receiver
     seller_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)  # or lender/donor
     

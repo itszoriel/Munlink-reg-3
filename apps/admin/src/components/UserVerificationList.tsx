@@ -3,6 +3,7 @@
  * Component for managing user verification requests
  */
 import { useState, useEffect, useRef } from 'react'
+import { Modal, ModalActions, SkeletonList } from '@munlink/ui'
 import { userApi, handleApiError, mediaUrl, showToast } from '../lib/api'
 import { WatermarkedImageViewer } from './WatermarkedImageViewer'
 import { ViewIDReasonModal } from './ViewIDReasonModal'
@@ -45,8 +46,8 @@ interface UserVerificationListProps {
   onReview?: (user: User) => void
 }
 
-export default function UserVerificationList({ 
-  onUserVerified, 
+export default function UserVerificationList({
+  onUserVerified,
   onUserRejected,
   onReview,
 }: UserVerificationListProps) {
@@ -92,11 +93,11 @@ export default function UserVerificationList({
     try {
       setActionLoading({ userId, action: 'approve' })
       await userApi.verifyUser(userId)
-      
+
       // Remove user from list
       setUsers(prev => prev.filter(user => user.id !== userId))
       onUserVerified?.(userId)
-      
+
       // Close modal if this was the selected user
       if (selectedUser?.id === userId) {
         setShowModal(false)
@@ -118,11 +119,11 @@ export default function UserVerificationList({
     try {
       setActionLoading({ userId, action: 'reject' })
       await userApi.rejectUser(userId, reason)
-      
+
       // Remove user from list
       setUsers(prev => prev.filter(user => user.id !== userId))
       onUserRejected?.(userId)
-      
+
       // Close modal
       setShowModal(false)
       setSelectedUser(null)
@@ -145,10 +146,7 @@ export default function UserVerificationList({
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center p-8">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-zambales-green"></div>
-        <span className="ml-2 text-gray-600">Loading pending users...</span>
-      </div>
+      <SkeletonList rows={4} label="Loading pending users" />
     )
   }
 
@@ -354,24 +352,38 @@ function UserDetailModal({ user, onClose, onVerify, onReject, loading }: UserDet
   }
 
   return (
-    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
-      <div className="bg-white rounded-lg max-w-2xl w-full max-h-[90vh] overflow-y-auto">
-        <div className="p-6">
-          {/* Header */}
-          <div className="flex items-center justify-between mb-6">
-            <h2 className="text-xl font-semibold text-gray-900">
-              User Verification Review
-            </h2>
-            <button
-              onClick={onClose}
-              className="text-gray-400 hover:text-gray-600"
-            >
-              <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
-          </div>
-
+    <>
+      <Modal
+        open
+        onOpenChange={(o) => { if (!o) onClose() }}
+        busy={loading !== null}
+        title="Review new resident"
+        description="Check the ID against the name and selfie, then approve or reject."
+        footer={
+          <ModalActions>
+            {!showRejectForm ? (
+              hasApprovePermission ? (
+                <>
+                  <button type="button" className="btn btn-secondary text-red-700" onClick={() => setShowRejectForm(true)}>Reject</button>
+                  <button type="button" className="btn btn-success" onClick={() => onVerify(user.id)} disabled={loading !== null}>
+                    {loading === 'approve' ? 'Approving...' : 'Approve resident'}
+                  </button>
+                </>
+              ) : (
+                <span className="text-sm text-slate-500">You do not have permission to approve or reject.</span>
+              )
+            ) : (
+              <>
+                <button type="button" className="btn btn-secondary" onClick={() => setShowRejectForm(false)}>Back</button>
+                <button type="button" className="btn btn-danger" onClick={handleReject} disabled={loading !== null || !rejectReason.trim()}>
+                  {loading === 'reject' ? 'Rejecting...' : 'Confirm reject'}
+                </button>
+              </>
+            )}
+          </ModalActions>
+        }
+      >
+        <div>
           {/* User Info */}
           <div className="flex items-start space-x-4 mb-6">
             {fullUser?.profile_picture ? (
@@ -519,58 +531,14 @@ function UserDetailModal({ user, onClose, onVerify, onReject, loading }: UserDet
           </div>
 
           {/* Actions */}
-          <div className="flex items-center justify-end space-x-3">
-            {!showRejectForm ? (
-              <>
-                {hasApprovePermission ? (
-                  <>
-                    <button
-                      onClick={() => setShowRejectForm(true)}
-                      className="px-4 py-2 text-sm font-medium text-red-700 bg-red-100 hover:bg-red-200 rounded-md transition-colors"
-                    >
-                      Reject
-                    </button>
-                    <button
-                      onClick={() => onVerify(user.id)}
-                      disabled={loading !== null}
-                      className="px-4 py-2 text-sm font-medium text-white bg-green-600 hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-md transition-colors"
-                    >
-                      {loading === 'approve' ? 'Verifying...' : 'Approve'}
-                    </button>
-                  </>
-                ) : (
-                  <span className="text-sm text-gray-400">No permission to approve/reject</span>
-                )}
-              </>
-            ) : (
-              <>
-                <div className="flex-1">
-                  <textarea
-                    value={rejectReason}
-                    onChange={(e) => setRejectReason(e.target.value)}
-                    placeholder="Reason for rejection..."
-                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-red-500"
-                    rows={2}
-                  />
-                </div>
-                <button
-                  onClick={() => setShowRejectForm(false)}
-                  className="px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-md transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={handleReject}
-                  disabled={loading !== null || !rejectReason.trim()}
-                  className="px-4 py-2 text-sm font-medium text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-md transition-colors"
-                >
-                  {loading === 'reject' ? 'Rejecting...' : 'Confirm Reject'}
-                </button>
-              </>
-            )}
-          </div>
+          {showRejectForm ? (
+            <div className="mt-4">
+              <label htmlFor="verify-reject-reason" className="mb-1 block text-sm font-medium text-slate-800">Reason the resident will see</label>
+              <textarea id="verify-reject-reason" value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} className="input-field resize-y" rows={3} data-autofocus />
+            </div>
+          ) : null}
         </div>
-      </div>
+      </Modal>
 
       {/* Reason Modal for viewing ID/Selfie */}
       <ViewIDReasonModal
@@ -579,6 +547,6 @@ function UserDetailModal({ user, onClose, onVerify, onReject, loading }: UserDet
         onClose={() => setShowReasonModal(null)}
         onConfirm={handleConfirmView}
       />
-    </div>
+    </>
   )
 }

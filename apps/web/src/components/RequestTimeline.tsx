@@ -1,6 +1,6 @@
 import { Check } from 'lucide-react'
 import { useLang } from '@/lib/i18n'
-import { STAGES, stageIndex, statusInfo } from '@/lib/requestStatus'
+import { stageIndexFor, stagesFor, statusInfo } from '@/lib/requestStatus'
 
 type Props = {
   status?: string
@@ -18,12 +18,14 @@ function shortDate(value?: string | null) {
 }
 
 /**
- * Four-stage progress line: Received → Being processed → Ready → Released.
+ * Progress line. Pickup: Received → Being processed → Ready for pickup → Claimed.
+ * Digital copy: Received → Being processed → Released (downloadable from then on).
  * A stopped request (not approved / cancelled) shows its reason instead of progress.
  */
 export default function RequestTimeline({ status, dates = {}, pickup = true, compact = false }: Props) {
   const { t, lang } = useLang()
-  const reached = stageIndex(status)
+  const stages = stagesFor(!pickup)
+  const reached = stageIndexFor(status, !pickup)
   const info = statusInfo(status)
 
   if (reached < 0) {
@@ -35,13 +37,11 @@ export default function RequestTimeline({ status, dates = {}, pickup = true, com
   }
 
   return (
-    <ol className={`grid grid-cols-4 ${compact ? 'gap-1' : 'gap-2'}`} aria-label={t('Request progress', 'Takbo ng kahilingan')}>
-      {STAGES.map((stage, i) => {
-        const done = i < reached || (i === reached && stage.key === 'released')
+    <ol className={`grid ${stages.length === 3 ? 'grid-cols-3' : 'grid-cols-4'} ${compact ? 'gap-1' : 'gap-2'}`} aria-label={t('Request progress', 'Takbo ng kahilingan')}>
+      {stages.map((stage, i) => {
+        const done = i < reached || (i === reached && (stage.key === 'released' || i === stages.length - 1))
         const current = i === reached && !done
-        const label = stage.key === 'ready'
-          ? (pickup ? t('Ready for pickup', 'Handa nang kunin') : t('Ready to download', 'Handa nang i-download'))
-          : t(stage.en, stage.fil)
+        const label = t(stage.en, stage.fil)
         return (
           <li key={stage.key} className="min-w-0" aria-current={current ? 'step' : undefined}>
             <div className={`h-1.5 rounded-full ${i <= reached ? 'bg-navy-700' : 'bg-slate-200'}`} />
@@ -51,8 +51,8 @@ export default function RequestTimeline({ status, dates = {}, pickup = true, com
                 {label}
               </span>
             </div>
-            {!compact && dates[stage.key] && i <= reached && (
-              <span className="block text-xs tabular-nums text-slate-500">{shortDate(dates[stage.key])}</span>
+            {!compact && i <= reached && (dates[stage.key] || (!pickup && stage.key === 'released' && dates.ready)) && (
+              <span className="block text-xs tabular-nums text-slate-500">{shortDate(dates[stage.key] || dates.ready)}</span>
             )}
           </li>
         )

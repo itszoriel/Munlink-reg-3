@@ -1,100 +1,115 @@
 /**
- * Reusable hook for cached data fetching
- * Automatically handles caching, staleness checks, and filter-specific keys
+ * Cached data fetching with quiet background refresh.
+ *
+ * - First load: `loading` is true and the page shows a skeleton.
+ * - Afterwards the cached data stays on screen. When the tab regains focus
+ *   (and the data is older than `focusThrottle`), or every `refreshInterval`
+ *   while the tab is visible, the data reloads in the background and
+ *   `refreshing` is true; the screen updates in place with no spinner.
+ * - `refetch()` forces a reload, e.g. after an approve or a delete.
+ *
+ * The same file lives in apps/web and apps/admin; keep them identical.
  */
-import { useEffect, useCallback, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { useDataStore } from './dataStore'
 
-export function useCachedFetch<T>(
-  cacheKey: string,
-  fetcher: () => Promise<T>,
-  options?: {
-    staleTime?: number
-    enabled?: boolean
-    dependencies?: any[] // For filter-specific keys
-  }
-) {
-  const dataStore = useDataStore()
-  const staleTime = options?.staleTime ?? 5 * 60 * 1000 // 5 minutes default
-  const fetchingRef = useRef(false) // Track if we're currently fetching
-  
-  // Build filter-specific cache key
-  const finalCacheKey = useMemo(() => {
-    if (options?.dependencies && options.dependencies.length > 0) {
-      const deps = options.dependencies
-        .filter(Boolean)
-        .map(d => String(d))
-        .join('_')
-      return deps ? `${cacheKey}_${deps}` : cacheKey
-    }
-    return cacheKey
-  }, [cacheKey, ...(options?.dependencies || [])])
-  
-  const cached = dataStore.getCached<T>(finalCacheKey)
-  const isLoading = dataStore.isLoading(finalCacheKey)
-  const error = dataStore.getError(finalCacheKey)
-  
-  // Stable fetcher reference
-  const fetcherRef = useRef(fetcher)
-  useEffect(() => {
-    fetcherRef.current = fetcher
-  }, [fetcher])
-  
-  const fetch = useCallback(async () => {
-    if (options?.enabled === false) return
-
-    // Read fresh values from store inside the callback
-    const currentCached = dataStore.getCached<T>(finalCacheKey)
-    const currentIsFresh = dataStore.isFresh(finalCacheKey, staleTime)
-
-    if (currentIsFresh && currentCached !== null) return // Already have fresh data
-    if (fetchingRef.current) return // Already fetching
-
-    fetchingRef.current = true
-    dataStore.setLoading(finalCacheKey, true)
-    dataStore.setError(finalCacheKey, null)
-    try {
-      const result = await fetcherRef.current()
-      dataStore.setData(finalCacheKey, result)
-    } catch (e: any) {
-      dataStore.setError(finalCacheKey, e?.message || 'Failed to fetch')
-    } finally {
-      dataStore.setLoading(finalCacheKey, false)
-      fetchingRef.current = false
-    }
-  }, [finalCacheKey, staleTime, options?.enabled]) // Read isFresh and cached inside callback
-
-  // Force refetch that bypasses enabled/freshness guards.
-  // Use this after mutations (approve, reject, etc.) to reload data immediately.
-  const forceRefetch = useCallback(async () => {
-    if (fetchingRef.current) return
-    fetchingRef.current = true
-    dataStore.setLoading(finalCacheKey, true)
-    dataStore.setError(finalCacheKey, null)
-    try {
-      const result = await fetcherRef.current()
-      dataStore.setData(finalCacheKey, result)
-    } catch (e: any) {
-      dataStore.setError(finalCacheKey, e?.message || 'Failed to fetch')
-    } finally {
-      dataStore.setLoading(finalCacheKey, false)
-      fetchingRef.current = false
-    }
-  }, [finalCacheKey])
-
-  // Only refetch when cache key or dependencies change, not when loading state changes
-  useEffect(() => {
-    fetch()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [finalCacheKey]) // Only depend on the cache key, not fetch itself (to prevent infinite loop)
-
-  return {
-    data: cached,
-    loading: isLoading && !cached, // Only show loading if no cached data
-    error,
-    refetch: forceRefetch,
-    invalidate: () => dataStore.invalidate(finalCacheKey),
-    update: (updater: (data: T) => T) => dataStore.updateCached(finalCacheKey, updater),
-  }
+export type CachedFetchOptions = {
+  /** Data younger than this is not refetched on mount (default 5 minutes). */
+  staleTime?: number
+  enabled?: boolean
+  /** Values that make up a filter-specific cache key. */
+  dependencies?: unknown[]
+  /** Reload in the background on this interval while the tab is visible (ms). */
+  refreshInterval?: number
+  /** Reload in the background when the tab regains focus (default true). */
+  revalidateOnFocus?: boolean
+  /** Minimum age before a focus reload (default 30 s). */
+  focusThrottle?: number
 }
 
+export function useCachedFetch<T>(cacheKey: string, fetcher: () => Promise<T>, options?: CachedFetchOptions) {
+  const store = useDataStore
+  const staleTime = options?.staleTime ?? 5 * 60 * 1000
+  const enabled = options?.enabled !== false
+  const revalidateOnFocus = options?.revalidateOnFocus !== false
+  const focusThrottle = options?.focusThrottle ?? 30 * 1000
+  const refreshInterval = options?.refreshInterval
+  const fetchingRef = useRef(false)
+
+  const finalCacheKey = useMemo(() => {
+    const deps = (options?.dependencies || []).filter((d) => d !== undefined && d !== null && d !== '').map(String).join('_')
+    return deps ? `${cacheKey}_${deps}` : cacheKey
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cacheKey, ...(options?.dependencies || [])])
+
+  // Subscribe to this key only, so other keys loading do not re-render the page.
+  const cacheEntry = useDataStore((s) => s.cache[finalCacheKey])
+
+  const fetcherRef = useRef(fetcher)
+  useEffect(() => { fetcherRef.current = fetcher }, [fetcher])
+
+  const load = useCallback(async (force: boolean) => {
+    if (!enabled || fetchingRef.current) return
+    const state = store.getState()
+    if (!force && state.isFresh(finalCacheKey, staleTime) && state.getCached(finalCacheKey) !== null) return
+    fetchingRef.current = true
+    state.setLoading(finalCacheKey, true)
+    try {
+      const result = await fetcherRef.current()
+      store.getState().setData(finalCacheKey, result)
+      store.getState().setError(finalCacheKey, null)
+    } catch (e: any) {
+      store.getState().setError(finalCacheKey, e?.response?.data?.error || e?.message || 'Failed to fetch')
+    } finally {
+      store.getState().setLoading(finalCacheKey, false)
+      fetchingRef.current = false
+    }
+  }, [enabled, finalCacheKey, staleTime, store])
+
+  // Load when the key changes or when fetching becomes enabled (after auth bootstrap).
+  useEffect(() => { void load(false) }, [load])
+
+  // Reload in the background after another screen invalidated this data.
+  const stale = !!cacheEntry?.stale && !cacheEntry?.isLoading
+  useEffect(() => { if (stale) void load(true) }, [stale, load])
+
+  // Background refresh on focus / tab visible.
+  useEffect(() => {
+    if (!enabled || !revalidateOnFocus) return
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return
+      const fetchedAt = store.getState().cache[finalCacheKey]?.fetchedAt || 0
+      if (Date.now() - fetchedAt >= focusThrottle) void load(true)
+    }
+    window.addEventListener('focus', onVisible)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.removeEventListener('focus', onVisible)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [enabled, revalidateOnFocus, focusThrottle, finalCacheKey, load, store])
+
+  // Optional polling while visible.
+  useEffect(() => {
+    if (!enabled || !refreshInterval) return
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void load(true)
+    }, refreshInterval)
+    return () => window.clearInterval(timer)
+  }, [enabled, refreshInterval, load])
+
+  const data = (cacheEntry?.data ?? null) as T | null
+  const isLoading = cacheEntry?.isLoading ?? false
+
+  return {
+    data,
+    /** True only on the first load, when there is nothing to show yet. */
+    loading: isLoading && data === null,
+    /** True while fresh data loads behind content already on screen. */
+    refreshing: isLoading && data !== null,
+    error: cacheEntry?.error ?? null,
+    refetch: () => load(true),
+    invalidate: () => store.getState().invalidate(finalCacheKey),
+    update: (updater: (data: T) => T) => store.getState().updateCached(finalCacheKey, updater),
+  }
+}

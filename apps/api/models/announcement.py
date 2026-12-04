@@ -116,7 +116,7 @@ class Announcement(db.Model):
     scope = db.Column(db.String(20), nullable=False, default='MUNICIPALITY')  # PROVINCE, MUNICIPALITY, BARANGAY
     municipality_id = db.Column(db.Integer, db.ForeignKey('municipalities.id'), nullable=True)
     barangay_id = db.Column(db.Integer, db.ForeignKey('barangays.id'), nullable=True)
-    created_by = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    created_by = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
     created_by_staff_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True)
     priority = db.Column(db.String(20), nullable=False, default='medium')  # high, medium, low
     images = db.Column(db.JSON, nullable=True)

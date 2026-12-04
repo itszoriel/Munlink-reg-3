@@ -11,7 +11,7 @@ Browser
                               |-----> Supabase Storage or local uploads
                               |-----> SendGrid or SMTP
                               |-----> PhilSMS
-                              `-----> Stripe or manual QR payment flow
+                              `-----> QR Ph proof review / pay at office
 ```
 
 ### API
@@ -24,7 +24,7 @@ The API is organized into:
 - `routes/`: public, resident, admin, and superadmin blueprints
 - `utils/`: scope, auth, storage, notification, payment, PDF, and audit helpers
 - `migrations/`: Alembic/Flask-Migrate revisions
-- `scripts/`: maintained setup and operational commands
+- `compose.yaml`: the local development database (PostgreSQL 17 in Docker)
 - `tests/`: backend regression tests
 
 ### Resident web application
@@ -73,7 +73,7 @@ Announcements have `PROVINCE`, `MUNICIPALITY`, or `BARANGAY` scope. Municipality
 
 Document types and requests are municipality/barangay scoped. PDF generation uses ReportLab and stores generated files through the configured storage path. Public verification is available at `/verify/<request_number>`.
 
-Payment support includes Stripe, manual QR proof review, office payment verification codes, and no-fee requests. Availability depends on environment configuration and document-type rules.
+Payment support covers QR Ph proof review (`manual_qr`: the resident scans the treasurer's QR Ph code with any e-wallet or bank app, uploads the receipt, and staff confirm it), office payment verification codes, and no-fee requests. Card payments (Stripe) were removed in November 2026: Stripe does not onboard Philippine businesses and LGU collections must reach a government depository bank.
 
 ## Storage and uploads
 

@@ -53,10 +53,18 @@
 - Never store client-supplied file references. Document request supporting files come only from the upload endpoint, and downloads check that the path belongs to that request.
 - Audit sensitive reads and administrative mutations.
 
-## Payments and webhooks
+## Database
 
-- Verify Stripe webhook signatures with the configured secret.
-- Keep manual proof review separate from automated payment confirmation.
+- The API connects to Postgres directly as `postgres`, which bypasses row-level security. Browsers never talk to Supabase.
+- The Supabase Data API (PostgREST and pg_graphql) is closed: migration `20261128_lock_down_data_api` removes every row-level policy in `public`, enables RLS on every table, and revokes table, sequence and function privileges from `anon` and `authenticated`, including default privileges for tables created later. Before it ran, a `USING (true)` policy plus full grants let anyone with the anon key read and edit `users`.
+- Never add a policy or grant for `anon` or `authenticated`. If a feature ever needs the Data API, design per-row policies and review them first.
+- The anon key (`SUPABASE_KEY`) is not used; leave it empty. The service key stays on the API only.
+- `apps/api/tests/test_marketplace_flow.py` covers the public marketplace response: sellers appear with first name, barangay and photo only.
+
+## Payments
+
+- Online payment is QR Ph proof review: staff compare the uploaded receipt with the treasurer account before confirming the Payment ID. There are no card payments and no payment webhooks.
+- Keep proof review separate from document release.
 - Make payment and document-release transitions idempotent.
 - Never trust an amount, status, or document owner supplied only by the frontend.
 

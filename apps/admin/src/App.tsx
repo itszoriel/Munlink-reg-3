@@ -1,4 +1,5 @@
 import { Routes, Route, useNavigate, Navigate } from 'react-router-dom'
+import { Skeleton, SkeletonList, SkeletonStats } from '@munlink/ui'
 import { useEffect } from 'react'
 import AdminLoginPage from './pages/AdminLoginPage'
 import ForgotPasswordPage from './pages/ForgotPasswordPage'
@@ -82,10 +83,12 @@ export default function App() {
   // Show nothing while bootstrapping to prevent flash of unauthenticated state
   if (!isAuthBootstrapped) {
     return (
-      <div className="fixed inset-0 flex items-center justify-center bg-ocean-50">
-        <div className="text-center">
-          <div className="inline-block h-8 w-8 animate-spin rounded-full border-4 border-solid border-ocean-600 border-r-transparent"></div>
-          <p className="mt-4 text-sm text-gray-600">Loading...</p>
+      <div className="min-h-screen bg-[#f6f7f9] p-6" role="status" aria-busy="true">
+        <span className="sr-only">Loading</span>
+        <div className="mx-auto max-w-screen-xl space-y-4">
+          <Skeleton className="h-8 w-48" />
+          <SkeletonStats />
+          <SkeletonList rows={4} />
         </div>
       </div>
     )

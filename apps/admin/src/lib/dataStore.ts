@@ -15,6 +15,8 @@ interface CacheEntry<T = any> {
   fetchedAt: number
   isLoading: boolean
   error: string | null
+  /** Marked by invalidate(): the data stays on screen and reloads in the background. */
+  stale?: boolean
 }
 
 // Stale time in milliseconds (5 minutes)
@@ -110,6 +112,7 @@ export const useDataStore = create<DataCacheState>((set, get) => ({
         fetchedAt: Date.now(),
         isLoading: false,
         error: null,
+        stale: false,
       },
     },
   })),
@@ -123,13 +126,19 @@ export const useDataStore = create<DataCacheState>((set, get) => ({
         fetchedAt: state.cache[key]?.fetchedAt ?? 0,
         isLoading: false,
         error,
+        stale: false,
       },
     },
   })),
   
+  // Marks the key and every filter variant of it (e.g. `marketplace_items_113_sell`)
+  // as stale. Mounted pages keep showing the data and reload it in the background;
+  // other pages reload it the next time they open.
   invalidate: (key: string) => set((state) => {
     const newCache = { ...state.cache }
-    delete newCache[key]
+    for (const k of Object.keys(newCache)) {
+      if (k === key || k.startsWith(`${key}_`)) newCache[k] = { ...newCache[k], fetchedAt: 0, stale: true }
+    }
     return { cache: newCache }
   }),
   

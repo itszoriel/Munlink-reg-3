@@ -1,5 +1,16 @@
 # Operations
 
+## Databases
+
+| Environment | Database | How it is prepared |
+| --- | --- | --- |
+| Local development | PostgreSQL 17 in Docker (`compose.yaml`) | `python app.py` builds it from the models, stamps the migrations, loads the location fixture and creates test accounts (`apps/api/scripts/dev_setup.py`) |
+| Production | Supabase (Render `DATABASE_URL`) | The API container runs `flask db upgrade heads` on every start |
+
+The migration history has no baseline (its first revision assumes `users` already exists), so a brand-new database is built from the models and then stamped, never by replaying every migration. Location IDs matter: the scope guards and both frontends refer to Zambales (`6`), Masinloc (`113`) and every barangay by ID, so local databases load `apps/api/data/locations/locations_fixture.json`, an export of production's location tables.
+
+To reset the local database: `docker compose down -v`, `docker compose up -d`, then start the API again.
+
 ## Database migrations
 
 From `apps/api` with the virtual environment active:
@@ -90,7 +101,6 @@ Run the cleanup command on a schedule after configuring `ID_RETENTION_DAYS`. It 
 ## Health and status
 
 - API health: `GET /health`
-- Windows local status: `.\scripts\check_status.ps1`
 - Public document verification: `GET /verify/<request_number>`
 
 ## Storage checks
@@ -100,6 +110,7 @@ Run the cleanup command on a schedule after configuring `ID_RETENTION_DAYS`. It 
 - Confirm the service key is available only to the API.
 - Confirm generated PDFs can be uploaded and retrieved using the expected authorization path.
 - Treat local `uploads/` as runtime data; it is gitignored.
+- Uploads follow the database: production and any Supabase `DATABASE_URL` store files in Supabase; the local Docker database stores them in `uploads/`. Files saved locally while a computer used the shared database are moved with `python apps/api/scripts/upload_local_media.py` (dry run) and `--apply`.
 
 ## Operational failure triage
 

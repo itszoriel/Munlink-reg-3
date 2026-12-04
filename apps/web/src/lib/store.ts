@@ -180,8 +180,17 @@ export const useAppStore = create<AppState>((set) => {
     adminVerified,
     setAuth: (user, accessToken, _refreshToken) => {
       const mappedRole: 'public' | 'resident' | 'admin' = user.role === 'municipal_admin' ? 'admin' : (user.role as any)
-      // Only allow resident sessions in web app
+      // Only allow resident sessions in web app. A staff session (e.g. the
+      // admin site open in another tab on the same API) is not a resident
+      // login: drop any resident profile cached from an earlier visit so the
+      // site shows the visitor as logged out, without ending the staff session.
       if (mappedRole !== 'resident') {
+        if (typeof window !== 'undefined') {
+          localStorage.removeItem('munlink:role')
+          localStorage.removeItem('munlink:user')
+        }
+        setApiSessionAccessToken(null)
+        set({ role: 'public', isAuthenticated: false, user: undefined, accessToken: undefined, emailVerified: false, adminVerified: false })
         return
       }
       if (typeof window !== 'undefined') {

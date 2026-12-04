@@ -1,7 +1,8 @@
-import { useState, useEffect, useRef } from 'react'
-import { GraduationCap, Accessibility, UserCheck, Clock, CheckCircle, AlertCircle, Upload, X } from 'lucide-react'
+import { useState, useEffect } from 'react'
+import { GraduationCap, Accessibility, UserCheck, Clock, CheckCircle, AlertCircle } from 'lucide-react'
 import { specialStatusApi, showToast } from '@/lib/api'
-import { Button } from '@munlink/ui'
+import { Button, Modal, ModalActions } from '@munlink/ui'
+import SingleFilePicker from '@/components/ui/SingleFilePicker'
 
 type StatusType = 'student' | 'pwd' | 'senior'
 
@@ -125,10 +126,6 @@ function ApplicationModal({
   const [disabilityType, setDisabilityType] = useState('')
 
   // File refs
-  const studentIdRef = useRef<HTMLInputElement>(null)
-  const corRef = useRef<HTMLInputElement>(null)
-  const pwdIdRef = useRef<HTMLInputElement>(null)
-  const seniorIdRef = useRef<HTMLInputElement>(null)
 
   // File states
   const [studentIdFile, setStudentIdFile] = useState<File | null>(null)
@@ -209,36 +206,25 @@ function ApplicationModal({
   }
 
   return (
-    <div
-      className="fixed inset-0 bg-black/50 flex items-end sm:items-center justify-center z-50"
-      onClick={onClose}
+    <Modal
+      open
+      onOpenChange={(o) => { if (!o) onClose() }}
+      busy={loading}
+      title={isRenewal ? `Renew ${config.label} status` : `Apply for ${config.label} status`}
+      description={config.description}
+      footer={
+        <ModalActions>
+          <button type="button" className="btn btn-secondary" onClick={onClose} disabled={loading}>Cancel</button>
+          <button type="submit" form="special-status-form" className="btn btn-primary" disabled={loading}>{loading ? 'Sending...' : isRenewal ? 'Send renewal' : 'Send application'}</button>
+        </ModalActions>
+      }
     >
-      <div
-        className="bg-white w-full sm:w-[95%] sm:max-w-lg max-h-[90vh] overflow-y-auto rounded-t-lg sm:rounded-lg shadow-lg"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="sticky top-0 z-10 bg-white border-b px-4 py-3 sm:px-6 sm:py-4 flex items-center justify-between">
-          <h3 className="text-lg font-semibold">
-            {isRenewal ? `Renew ${config.label} Status` : `Apply for ${config.label} Status`}
-          </h3>
-          <button
-            onClick={onClose}
-            className="p-2 -mr-2 text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded-full transition-colors"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        <div className="p-4 sm:p-6">
-          <p className="text-sm text-gray-600 mb-4">{config.description}</p>
-
           {error && (
             <div className="mb-4 rounded-lg border border-red-200 bg-red-50 text-red-700 px-3 py-2.5 text-sm">
               {error}
             </div>
           )}
-
-          <form onSubmit={handleSubmit} className="space-y-4">
+          <form id="special-status-form" onSubmit={handleSubmit} className="space-y-4">
             {/* Student-specific fields */}
             {type === 'student' && (
               <>
@@ -300,52 +286,10 @@ function ApplicationModal({
                 </div>
 
                 {!isRenewal && (
-                  <div>
-                    <label className="block text-sm font-medium mb-1.5">
-                      Student ID Card <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      ref={studentIdRef}
-                      type="file"
-                      accept="image/*"
-                      onChange={(e) => setStudentIdFile(e.target.files?.[0] || null)}
-                      className="hidden"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => studentIdRef.current?.click()}
-                      className="w-full flex items-center justify-center gap-2 px-4 py-3 border-2 border-dashed border-gray-300 rounded-lg hover:border-ocean-500 transition-colors"
-                    >
-                      <Upload className="w-5 h-5 text-gray-400" />
-                      <span className="text-sm text-gray-600">
-                        {studentIdFile ? studentIdFile.name : 'Upload Student ID'}
-                      </span>
-                    </button>
-                  </div>
+                  <SingleFilePicker label="Student ID Card" required accept="image/jpeg,image/png,image/webp" file={studentIdFile} onChange={setStudentIdFile} />
                 )}
 
-                <div>
-                  <label className="block text-sm font-medium mb-1.5">
-                    Certificate of Registration (COR) <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    ref={corRef}
-                    type="file"
-                    accept="image/*,.pdf"
-                    onChange={(e) => setCorFile(e.target.files?.[0] || null)}
-                    className="hidden"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => corRef.current?.click()}
-                    className="w-full flex items-center justify-center gap-2 px-4 py-3 border-2 border-dashed border-gray-300 rounded-lg hover:border-ocean-500 transition-colors"
-                  >
-                    <Upload className="w-5 h-5 text-gray-400" />
-                    <span className="text-sm text-gray-600">
-                      {corFile ? corFile.name : 'Upload COR'}
-                    </span>
-                  </button>
-                </div>
+                <SingleFilePicker label="Certificate of Registration (COR)" required accept="image/jpeg,image/png,image/webp,application/pdf" file={corFile} onChange={setCorFile} />
               </>
             )}
 
@@ -374,28 +318,7 @@ function ApplicationModal({
                   />
                 </div>
 
-                <div>
-                  <label className="block text-sm font-medium mb-1.5">
-                    PWD ID Card <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    ref={pwdIdRef}
-                    type="file"
-                    accept="image/*"
-                    onChange={(e) => setPwdIdFile(e.target.files?.[0] || null)}
-                    className="hidden"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => pwdIdRef.current?.click()}
-                    className="w-full flex items-center justify-center gap-2 px-4 py-3 border-2 border-dashed border-gray-300 rounded-lg hover:border-ocean-500 transition-colors"
-                  >
-                    <Upload className="w-5 h-5 text-gray-400" />
-                    <span className="text-sm text-gray-600">
-                      {pwdIdFile ? pwdIdFile.name : 'Upload PWD ID'}
-                    </span>
-                  </button>
-                </div>
+                <SingleFilePicker label="PWD ID Card" required accept="image/jpeg,image/png,image/webp" file={pwdIdFile} onChange={setPwdIdFile} />
               </>
             )}
 
@@ -413,43 +336,11 @@ function ApplicationModal({
                   />
                 </div>
 
-                <div>
-                  <label className="block text-sm font-medium mb-1.5">
-                    Senior Citizen ID <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    ref={seniorIdRef}
-                    type="file"
-                    accept="image/*"
-                    onChange={(e) => setSeniorIdFile(e.target.files?.[0] || null)}
-                    className="hidden"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => seniorIdRef.current?.click()}
-                    className="w-full flex items-center justify-center gap-2 px-4 py-3 border-2 border-dashed border-gray-300 rounded-lg hover:border-ocean-500 transition-colors"
-                  >
-                    <Upload className="w-5 h-5 text-gray-400" />
-                    <span className="text-sm text-gray-600">
-                      {seniorIdFile ? seniorIdFile.name : 'Upload Senior Citizen ID'}
-                    </span>
-                  </button>
-                </div>
+                <SingleFilePicker label="Senior Citizen ID" required accept="image/jpeg,image/png,image/webp" file={seniorIdFile} onChange={setSeniorIdFile} />
               </>
             )}
-
-            <div className="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-4 border-t">
-              <Button type="button" variant="secondary" onClick={onClose}>
-                Cancel
-              </Button>
-              <Button type="submit" disabled={loading}>
-                {loading ? 'Submitting...' : isRenewal ? 'Submit Renewal' : 'Submit Application'}
-              </Button>
-            </div>
           </form>
-        </div>
-      </div>
-    </div>
+    </Modal>
   )
 }
 

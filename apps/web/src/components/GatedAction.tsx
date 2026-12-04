@@ -1,13 +1,15 @@
 import { useMemo, useState, isValidElement, cloneElement } from 'react'
 import type { ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useAppStore } from '@/lib/store'
-import { hasUploadedIdDocuments } from '@/lib/verification'
-import Modal from '@/components/ui/Modal'
-import { LogIn, Mail, IdCard, Clock, ShieldCheck } from 'lucide-react'
+import { Modal, ModalActions } from '@munlink/ui'
+import { useLang } from '@/lib/i18n'
+import VerificationSteps, { useVerificationState } from '@/components/VerificationSteps'
+
+type Required = 'authenticated' | 'emailVerified' | 'idUploaded' | 'fullyVerified'
+export type GateStatus = 'notLoggedIn' | 'emailNotVerified' | 'idNotUploaded' | 'pendingApproval' | 'allowed'
 
 type Props = {
-  required?: 'authenticated' | 'emailVerified' | 'idUploaded' | 'fullyVerified'
+  required?: Required
   onAllowed: () => void | Promise<void>
   children: ReactNode
   className?: string
@@ -18,7 +20,48 @@ type Props = {
   featureDescription?: string
 }
 
-type GateStatus = 'notLoggedIn' | 'emailNotVerified' | 'idNotUploaded' | 'pendingApproval' | 'allowed'
+export function gateStatusFor(state: ReturnType<typeof useVerificationState>, required: Required): GateStatus {
+  if (!state.signedIn) return 'notLoggedIn'
+  if (required === 'authenticated') return 'allowed'
+  if (!state.email) return 'emailNotVerified'
+  if (required === 'emailVerified') return 'allowed'
+  if (!state.id) return 'idNotUploaded'
+  if (required === 'idUploaded') return 'allowed'
+  return state.approved ? 'allowed' : 'pendingApproval'
+}
+
+type Copy = { title: string; message: string; action?: { label: string; path: string }; secondary?: { label: string; path: string } }
+
+export function gateCopy(status: GateStatus, t: (en: string, fil: string) => string): Copy {
+  switch (status) {
+    case 'notLoggedIn':
+      return {
+        title: t('Log in to continue', 'Mag-log in para magpatuloy'),
+        message: t('This needs a MunLink account. It is free for residents of Zambales.', 'Kailangan ng MunLink account. Libre ito para sa mga residente ng Zambales.'),
+        action: { label: t('Log in', 'Mag-log in'), path: '/login' },
+        secondary: { label: t('Create an account', 'Gumawa ng account'), path: '/register' },
+      }
+    case 'emailNotVerified':
+      return {
+        title: t('Verify your email first', 'I-verify muna ang iyong email'),
+        message: t('Open the link we emailed you. Check your spam folder if you cannot find it.', 'Buksan ang link na ipinadala namin sa email. Tingnan ang spam kung hindi makita.'),
+        action: { label: t('Verify email', 'I-verify ang email'), path: '/verify-email' },
+      }
+    case 'idNotUploaded':
+      return {
+        title: t('Upload a valid ID', 'Mag-upload ng valid ID'),
+        message: t('Your municipal office checks your ID once, so only real residents can use these services.', 'Isang beses lang susuriin ng munisipyo ang iyong ID, para tunay na residente lang ang makagamit.'),
+        action: { label: t('Upload ID', 'Mag-upload ng ID'), path: '/upload-id' },
+      }
+    case 'pendingApproval':
+      return {
+        title: t('Your ID is being checked', 'Sinusuri ang iyong ID'),
+        message: t('The municipal office usually checks IDs within 1 to 2 working days. We will email you when it is done.', 'Karaniwang sinusuri ng munisipyo ang ID sa loob ng 1 hanggang 2 araw ng trabaho. Mag-e-email kami kapag tapos na.'),
+      }
+    default:
+      return { title: '', message: '' }
+  }
+}
 
 export default function GatedAction({
   required = 'fullyVerified',
@@ -30,75 +73,19 @@ export default function GatedAction({
   loading,
   featureDescription,
 }: Props) {
-  const isAuthenticated = useAppStore((s) => s.isAuthenticated)
-  const emailVerified = useAppStore((s) => s.emailVerified)
-  const adminVerified = useAppStore((s) => s.adminVerified)
-  const user = useAppStore((s) => s.user)
+  const { t } = useLang()
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
-
-  // Check if user has uploaded ID documents
-  const hasUploadedId = useMemo(() => hasUploadedIdDocuments(user), [user])
-
-  // Determine the current gate status
-  const gateStatus: GateStatus = useMemo(() => {
-    if (!isAuthenticated) return 'notLoggedIn'
-    if (!emailVerified) return 'emailNotVerified'
-    if (required === 'idUploaded' || required === 'fullyVerified') {
-      // Verified residents stay unlocked even after ID files pass retention.
-      if (!hasUploadedId && !adminVerified) return 'idNotUploaded'
-    }
-    if (required === 'fullyVerified' && !adminVerified) return 'pendingApproval'
-    return 'allowed'
-  }, [isAuthenticated, emailVerified, adminVerified, hasUploadedId, required])
-
+  const state = useVerificationState()
+  const gateStatus = gateStatusFor(state, required)
   const allowed = gateStatus === 'allowed'
-
-  // Get status-specific content
-  const gateContent = useMemo(() => {
-    const contents: Record<GateStatus, { title: string; message: string; icon: typeof LogIn; actionLabel?: string; actionPath?: string }> = {
-      notLoggedIn: {
-        title: 'Account Required',
-        message: 'Please create an account or log in to access this feature.',
-        icon: LogIn,
-        actionLabel: 'Log In',
-        actionPath: '/login',
-      },
-      emailNotVerified: {
-        title: 'Email Verification Required',
-        message: 'Please verify your email address to continue. Check your inbox for the verification link.',
-        icon: Mail,
-        actionLabel: 'Verify Email',
-        actionPath: '/verify-email',
-      },
-      idNotUploaded: {
-        title: 'ID Verification Required',
-        message: 'Please upload your valid ID for verification. This helps us ensure the security of our community.',
-        icon: IdCard,
-        actionLabel: 'Upload ID',
-        actionPath: '/profile',
-      },
-      pendingApproval: {
-        title: 'Verification Pending',
-        message: 'Your account is pending verification. Please wait for admin approval. This usually takes 1-2 business days.',
-        icon: Clock,
-      },
-      allowed: {
-        title: 'Access Granted',
-        message: 'You have full access to this feature.',
-        icon: ShieldCheck,
-      },
-    }
-    return contents[gateStatus]
-  }, [gateStatus])
-
-  const tooltipText = tooltip || (!allowed ? gateContent.message.split('.')[0] : '')
+  const copy = gateCopy(gateStatus, t)
+  const tooltipText = tooltip || (!allowed ? copy.title : '')
 
   const wrappedChild = useMemo(() => {
     if (!isValidElement(children)) return children
     const originalOnClick: any = (children as any).props?.onClick
     const injectedOnClick = (e: any) => {
-      // Prevent form submission when gating
       if (!allowed) {
         e.preventDefault?.()
         e.stopPropagation?.()
@@ -109,93 +96,40 @@ export default function GatedAction({
       if (typeof onAllowed === 'function') onAllowed()
       if (typeof originalOnClick === 'function') originalOnClick(e)
     }
-    const ariaDisabled = (!allowed) || !!disabled
-    const childClass = `${(children as any).props?.className || ''} ${className || ''} ${!allowed ? 'opacity-60 cursor-not-allowed' : ''}`.trim()
-    return cloneElement(children as any, { onClick: injectedOnClick, 'aria-disabled': ariaDisabled, className: childClass })
-  }, [children, allowed, disabled, loading, onAllowed, className])
+    const childClass = `${(children as any).props?.className || ''} ${className || ''}`.trim()
+    return cloneElement(children as any, {
+      onClick: injectedOnClick,
+      'aria-disabled': !!disabled,
+      'aria-haspopup': allowed ? undefined : 'dialog',
+      title: tooltipText || (children as any).props?.title,
+      className: childClass,
+    })
+  }, [children, allowed, disabled, loading, onAllowed, className, tooltipText])
 
-  const IconComponent = gateContent.icon
+  const go = (path: string) => { setOpen(false); navigate(path) }
 
   return (
-    <div className="relative inline-block group">
+    <>
       {wrappedChild}
-
-      {!allowed && tooltipText && (
-        <div className="pointer-events-none invisible group-hover:visible absolute z-50 left-1/2 -translate-x-1/2 mt-2 px-2 py-1 rounded-md text-xs text-white bg-gray-900 shadow-lg whitespace-nowrap">
-          {tooltipText}
-        </div>
-      )}
-
       <Modal
-        isOpen={open}
-        onClose={() => setOpen(false)}
-        title={gateContent.title}
+        open={open}
+        onOpenChange={setOpen}
+        size="sm"
+        title={copy.title}
+        description={featureDescription ? `${t('To', 'Para')}: ${featureDescription}` : undefined}
         footer={
-          <div className="flex items-center justify-end gap-2">
-            <button onClick={() => setOpen(false)} className="px-3 py-1.5 rounded-lg bg-gray-100 text-gray-800 hover:bg-gray-200">Close</button>
-            {gateStatus === 'notLoggedIn' && (
-              <>
-                <button onClick={() => navigate('/login')} className="px-3 py-1.5 rounded-lg bg-ocean-600 text-white hover:bg-ocean-700">Log In</button>
-                <button onClick={() => navigate('/register')} className="px-3 py-1.5 rounded-lg bg-ocean-600 text-white hover:bg-ocean-700">Create Account</button>
-              </>
-            )}
-            {gateContent.actionLabel && gateContent.actionPath && gateStatus !== 'notLoggedIn' && (
-              <button onClick={() => navigate(gateContent.actionPath!)} className="px-3 py-1.5 rounded-lg bg-ocean-600 text-white hover:bg-ocean-700">
-                {gateContent.actionLabel}
-              </button>
-            )}
-          </div>
+          <ModalActions>
+            <button type="button" className="btn btn-secondary" onClick={() => setOpen(false)}>{t('Not now', 'Mamaya na')}</button>
+            {copy.secondary ? <button type="button" className="btn btn-secondary" onClick={() => go(copy.secondary!.path)}>{copy.secondary.label}</button> : null}
+            {copy.action ? <button type="button" className="btn btn-primary" onClick={() => go(copy.action!.path)}>{copy.action.label}</button> : null}
+          </ModalActions>
         }
       >
-        <div className="space-y-4">
-          <div className="flex items-start gap-3">
-            <div className="flex-shrink-0 w-10 h-10 rounded-full bg-ocean-100 flex items-center justify-center">
-              <IconComponent className="w-5 h-5 text-ocean-600" />
-            </div>
-            <div className="flex-1">
-              <p className="text-gray-800 text-sm">{gateContent.message}</p>
-              {featureDescription && (
-                <p className="text-gray-600 text-sm mt-2">
-                  <span className="font-medium">You're trying to:</span> {featureDescription}
-                </p>
-              )}
-            </div>
-          </div>
-
-          {/* Progress indicator for verification steps */}
-          <div className="bg-gray-50 rounded-lg p-3">
-            <p className="text-xs font-medium text-gray-500 mb-2">Verification Progress</p>
-            <div className="space-y-2">
-              <div className="flex items-center gap-2">
-                <div className={`w-4 h-4 rounded-full flex items-center justify-center text-xs ${isAuthenticated ? 'bg-green-500 text-white' : 'bg-gray-200 text-gray-500'}`}>
-                  {isAuthenticated ? '✓' : '1'}
-                </div>
-                <span className={`text-sm ${isAuthenticated ? 'text-green-700' : 'text-gray-600'}`}>Create account</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <div className={`w-4 h-4 rounded-full flex items-center justify-center text-xs ${emailVerified ? 'bg-green-500 text-white' : 'bg-gray-200 text-gray-500'}`}>
-                  {emailVerified ? '✓' : '2'}
-                </div>
-                <span className={`text-sm ${emailVerified ? 'text-green-700' : 'text-gray-600'}`}>Verify email</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <div className={`w-4 h-4 rounded-full flex items-center justify-center text-xs ${hasUploadedId ? 'bg-green-500 text-white' : 'bg-gray-200 text-gray-500'}`}>
-                  {hasUploadedId ? '✓' : '3'}
-                </div>
-                <span className={`text-sm ${hasUploadedId ? 'text-green-700' : 'text-gray-600'}`}>Upload ID</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <div className={`w-4 h-4 rounded-full flex items-center justify-center text-xs ${adminVerified ? 'bg-green-500 text-white' : 'bg-gray-200 text-gray-500'}`}>
-                  {adminVerified ? '✓' : '4'}
-                </div>
-                <span className={`text-sm ${adminVerified ? 'text-green-700' : 'text-gray-600'}`}>Admin approval</span>
-              </div>
-            </div>
-          </div>
+        <div className="space-y-4 text-sm">
+          <p className="text-slate-700">{copy.message}</p>
+          <VerificationSteps />
         </div>
       </Modal>
-    </div>
+    </>
   )
 }
-
-

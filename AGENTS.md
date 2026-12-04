@@ -45,7 +45,7 @@ This is the handoff guide for AI agents working in this repo. It reflects the cu
 - `apps/web/`: Resident/public frontend.
 - `apps/admin/`: Admin frontend (municipal, barangay, provincial, superadmin flows).
 - `packages/ui/`: Shared UI components + Tailwind preset.
-- `scripts/`: Root Windows helper scripts.
+- `compose.yaml`: local PostgreSQL 17 database for development.
 - `data/`: Region 3 reference data.
 - `public/`: Static assets, including payment assets.
 - `uploads/`: Runtime file storage (gitignored).
@@ -62,7 +62,7 @@ This is the handoff guide for AI agents working in this repo. It reflects the cu
   - `superadmin.py`
   - `provinces.py`, `municipalities.py`
   - `announcements.py`, `documents.py`, `issues.py`, `benefits.py`, `marketplace.py`
-  - `special_status.py`, `stripe_webhook.py`
+  - `special_status.py`, `internal.py`
 - Key models include:
   - `User`, `Province`, `Municipality`, `Barangay`
   - `Announcement`, `DocumentType`, `DocumentRequest`
@@ -98,7 +98,7 @@ This is the handoff guide for AI agents working in this repo. It reflects the cu
 - Documents:
   - Request lifecycle + claim/verification.
   - Fee calculation (`apps/api/utils/fee_calculator.py`).
-  - Payment flows: Stripe + manual QR + office verification code handling.
+  - Payment flows: QR Ph proof review (`manual_qr`) + office verification codes. Stripe was removed in November 2026.
 - Special status module:
   - Resident apply/renew for student, PWD, senior.
   - Admin approve/reject/revoke endpoints.
@@ -130,7 +130,7 @@ This is the handoff guide for AI agents working in this repo. It reflects the cu
   - `SENDGRID_API_KEY`, `FROM_EMAIL`, `SMTP_*`
   - `PHILSMS_*`, `SMS_PROVIDER`
   - `SUPABASE_URL`, `SUPABASE_KEY`, `SUPABASE_SERVICE_KEY`
-  - `STRIPE_*`, `MANUAL_QR_*`
+  - `MANUAL_QR_*`
 
 ## Core Commands (Do Not Invent)
 From root `package.json`:
@@ -143,20 +143,12 @@ From root `package.json`:
 - `npm run setup`
 - `npm run setup:all`
 
-From `scripts/`:
-- `./scripts/start_project.ps1`
-- `./scripts/start_project.bat`
-- `./scripts/start_servers.ps1`
-- `./scripts/run_project.bat`
-- `./scripts/check_status.ps1`
+Running locally (the only two start commands):
+- `cd apps/api; python app.py` (API; on an empty local database it builds, migrates and seeds it via `scripts/dev_setup.py`)
+- `npm run dev` (web on 3000, admin on 3001)
+- `docker compose up -d` once for the local database (`DATABASE_URL=postgresql://munlink:munlink@localhost:5432/munlink`)
 
-Backend setup (from repo docs):
-- `cd apps/api`
-- `python -m venv venv`
-- `./venv/Scripts/activate`
-- `pip install -r requirements.txt`
-- `flask db upgrade`
-- `python scripts/seed_data.py`
+Never point local development at the production Supabase database.
 
 ## Operational Scripts (`apps/api/scripts`)
 - `create_superadmin.py` - create initial superadmin account.
@@ -164,6 +156,8 @@ Backend setup (from repo docs):
 - `migrate_private_storage.py` - move sensitive uploads from the public bucket to the private bucket (dry run by default).
 - `notification_worker.py` - send queued notifications.
 - `run_migrations.py` - helper for migration execution.
+- `dev_setup.py` - prepares the local Docker database on `python app.py` (never touches a remote database).
+- `upload_local_media.py` - one-off: moves files that only exist in the local uploads folder into Supabase and fixes their references (dry run by default).
 - `seed_data.py` - seed Region 3 location/reference data.
 
 ## Tests

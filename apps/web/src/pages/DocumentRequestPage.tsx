@@ -247,7 +247,7 @@ export default function DocumentRequestPage() {
               <h1 className="text-2xl font-semibold">{req.document_type?.name || 'Document Request'}</h1>
               <div className="text-sm text-gray-600">{t('Request no.', 'Numero ng kahilingan')}: <span className="tabular-nums">{req.request_number}</span></div>
             </div>
-            <StatusBadge status={req.status}>{statusLabel(req.status, lang)}</StatusBadge>
+            <StatusBadge status={req.status}>{statusLabel(req.status, lang, isDigital)}</StatusBadge>
           </div>
           <div className="mt-5">
             <RequestTimeline
@@ -294,7 +294,7 @@ export default function DocumentRequestPage() {
                 {paymentMethod && (
                   <div className="flex justify-between">
                     <span className="text-gray-600">Payment Method</span>
-                    <span className="capitalize">{paymentMethod.replace('_', ' ')}</span>
+                    <span>{paymentMethod === 'manual_qr' ? 'QR Ph' : paymentMethod === 'stripe' ? 'Card (discontinued)' : paymentMethod.replace('_', ' ')}</span>
                   </div>
                 )}
                 {manualStatus && paymentMethod === 'manual_qr' && (
@@ -317,7 +317,6 @@ export default function DocumentRequestPage() {
                 <PaymentForm
                   requestId={Number(req.id)}
                   amount={finalFee}
-                  paymentMethod={paymentMethod === 'stripe' || paymentMethod === 'manual_qr' ? (paymentMethod as any) : undefined}
                   manualPaymentStatus={req.manual_payment_status}
                   manualPaymentLast4={req.manual_payment_id_last4}
                   manualReviewNotes={req.manual_review_notes}

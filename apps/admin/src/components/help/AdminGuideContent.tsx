@@ -1,300 +1,244 @@
+import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import {
-  AlertTriangle,
-  BarChart3,
-  BookOpen,
-  FileText,
-  Gift,
-  LayoutDashboard,
-  Megaphone,
-  ShieldCheck,
-  Users,
-} from 'lucide-react'
+import { Search } from 'lucide-react'
 
+/**
+ * Staff help, per role. Each topic is one task staff actually do, the steps
+ * in order, the rules that matter, and a link to the page that does it.
+ */
 type Variant = 'municipal' | 'provincial' | 'barangay'
 
-type GuideSection = {
-  title: string
-  description: string
-  icon: typeof LayoutDashboard
+type Topic = {
+  id: string
+  question: string
   steps: string[]
-  href: string
-  hrefLabel: string
+  notes?: string[]
+  link?: { to: string; label: string }
 }
 
-const sectionMap: Record<Variant, GuideSection[]> = {
+const TOPICS: Record<Variant, Topic[]> = {
   municipal: [
     {
-      title: 'Start at the dashboard',
-      description: 'Use the dashboard to check current workload and jump into the most urgent area first.',
-      icon: LayoutDashboard,
+      id: 'day',
+      question: 'Where do I start each day?',
       steps: [
-        'Review the summary cards for verifications, concerns, marketplace activity, announcements, and programs.',
-        'Open the pending verification area if you need to approve or reject resident accounts.',
-        'Use the quick guide any time you need a refresher on where a task belongs.',
+        'Open the Dashboard. The work queue lists what is waiting, oldest first: ID reviews, document requests, payments, concerns and program applications.',
+        'Click a count to open that list already filtered.',
+        'Lists refresh on their own every minute, so you can leave a page open.',
       ],
-      href: '/dashboard',
-      hrefLabel: 'Open dashboard',
+      link: { to: '/dashboard', label: 'Open the dashboard' },
     },
     {
-      title: 'Manage residents',
-      description: 'Resident management is where account review and related checks begin.',
-      icon: Users,
+      id: 'verify',
+      question: 'How do I verify a new resident?',
       steps: [
-        'Open Residents to review pending registrations and resident details.',
-        'Use the resident modal when you need to inspect information before taking action.',
-        'Return here when you need to review municipality-level resident records again.',
+        'Open Residents. Residents waiting for review are listed first.',
+        'Press Review ID. Give the reason you are viewing the ID; every view is recorded in the audit log.',
+        'Check that the name and photo match the selfie and that the address is in your town, then approve or reject with a reason.',
       ],
-      href: '/residents',
-      hrefLabel: 'Open residents',
+      notes: ['Suspended accounts stay under the Suspended filter. Reactivating needs a reason too.'],
+      link: { to: '/residents', label: 'Open residents' },
     },
     {
-      title: 'Process requests',
-      description: 'Use Requests to review document submissions and move them through the correct next step.',
-      icon: FileText,
+      id: 'transfer',
+      question: 'A resident is moving to or from my town. What do I do?',
       steps: [
-        'Filter by request status to focus on the queue that needs action.',
-        'Review payment, supporting files, and request details before changing status.',
-        'Use the request actions for approval, rejection, ready-for-pickup, and related processing tasks.',
+        'Open Residents > Transfers. Each request shows "Leaving your town" or "Moving to your town".',
+        'Leaving: Release the resident or Deny the request.',
+        'Moving here: after the old town releases them, press Accept resident. Their account moves to your town and needs ID review again.',
       ],
-      href: '/requests',
-      hrefLabel: 'Open requests',
+      link: { to: '/residents', label: 'Open transfers' },
     },
     {
-      title: 'Post announcements',
-      description: 'Announcements let you publish updates for your allowed scope using the admin portal.',
-      icon: Megaphone,
+      id: 'special',
+      question: 'How do I approve a student, PWD or senior citizen?',
       steps: [
-        'Open Announcements to create, edit, publish, or archive updates.',
-        'Review the scope carefully before saving.',
-        'Use the edit modal to update content, images, and timing details.',
+        'Open Residents > Special status. Requests are oldest first.',
+        'Open the uploaded ID or school registration and check it is valid for the current term or year.',
+        'Approve, or reject with a reason the resident will see. Approved statuses apply fee discounts automatically.',
       ],
-      href: '/announcements',
-      hrefLabel: 'Open announcements',
+      link: { to: '/residents', label: 'Open special status' },
     },
     {
-      title: 'Handle concerns and programs',
-      description: 'Community concerns and programs each have their own management pages.',
-      icon: AlertTriangle,
+      id: 'requests',
+      question: 'How do I process a document request?',
       steps: [
-        'Open Community Concerns when you need to update issue status or review reports.',
-        'Open Programs to review program records and applications.',
-        'Use these pages when your dashboard cards or recent activity point to follow-up work.',
+        'Open Requests and filter by the stage you are working on.',
+        'Check the requirements and any uploaded files, then move the request forward.',
+        'For QR Ph payments, compare the receipt with the treasurer account before you confirm the Payment ID.',
+        'Mark several requests ready at once and print the claim slips. At release, scan the resident\'s claim stub QR.',
       ],
-      href: '/problems',
-      hrefLabel: 'Open concerns',
+      link: { to: '/requests', label: 'Open requests' },
     },
     {
-      title: 'Check reports and your account',
-      description: 'Use reports for oversight and profile for your own account details.',
-      icon: BarChart3,
+      id: 'fees',
+      question: 'How do I confirm our office\'s fees?',
       steps: [
-        'Open Reports when you need summaries, exports, or high-level tracking.',
-        'Open Profile to review your admin account details.',
-        'Use only the pages that match your role and current assignment.',
+        'Open Fees. Seeded fees are marked provisional until you confirm them.',
+        'Correct any amount that differs from your ordinance, then confirm it. Every change is recorded.',
       ],
-      href: '/reports',
-      hrefLabel: 'Open reports',
-    },
-  ],
-  provincial: [
-    {
-      title: 'Start at the provincial dashboard',
-      description: 'Your dashboard shows province-wide announcement reach and high-level stats.',
-      icon: LayoutDashboard,
-      steps: [
-        'Review the announcement totals first.',
-        'Use the stat cards to jump into the provincial announcement workflow.',
-        'Return to the dashboard when you need a quick province-wide overview.',
-      ],
-      href: '/provincial/dashboard',
-      hrefLabel: 'Open dashboard',
+      link: { to: '/fees', label: 'Open fees' },
     },
     {
-      title: 'Manage provincial announcements',
-      description: 'Provincial admins focus on announcements that apply across Zambales.',
-      icon: Megaphone,
+      id: 'announce',
+      question: 'How do I post an announcement with photos?',
       steps: [
-        'Open Announcements to create or update province-wide notices.',
-        'Use the editor when you need to adjust content, timing, images, or status.',
-        'Keep announcement scope aligned with provincial responsibilities.',
+        'Open Announcements and press New announcement.',
+        'Add up to 5 photos. The first one is the cover; drag or use the arrows to reorder.',
+        'Write the title and message, then Publish, Save as draft, or pick a later Publish on date to schedule it.',
+        'Use More options to hide it after a date, pin it to the top, or add a link.',
       ],
-      href: '/provincial/announcements',
-      hrefLabel: 'Open announcements',
+      notes: ['Archive keeps an announcement but hides it from residents. Delete removes it for good.'],
+      link: { to: '/announcements', label: 'Open announcements' },
     },
     {
-      title: 'Use reports and oversight pages',
-      description: 'Reports help you monitor province-level communication and activity.',
-      icon: BarChart3,
+      id: 'programs',
+      question: 'How do I run an assistance program?',
       steps: [
-        'Open Reports for summary views and oversight information.',
-        'Use the dashboard and reports together when checking overall provincial reach.',
-        'Keep profile/account actions in the account menu at the top of the screen.',
+        'Open Programs and press New program. Add a photo, the description, who can apply, and the documents applicants must upload, in order.',
+        'Applications waiting for you appear under Applications, oldest first. Open one with Review.',
+        'Each required document shows Uploaded or Missing. Approve is off until every document is in.',
+        'Not approve asks for a reason the resident will see. Press Finish on a program to close it.',
       ],
-      href: '/provincial/reports',
-      hrefLabel: 'Open reports',
+      link: { to: '/programs', label: 'Open programs' },
+    },
+    {
+      id: 'concerns',
+      question: 'How do I handle a reported concern?',
+      steps: [
+        'Open Concerns, open the report and its photos.',
+        'Update the status and write a reply the resident can read.',
+      ],
+      link: { to: '/problems', label: 'Open concerns' },
     },
   ],
   barangay: [
     {
-      title: 'Start at the barangay dashboard',
-      description: 'The dashboard gives you a local overview of your barangay activity.',
-      icon: LayoutDashboard,
+      id: 'day',
+      question: 'Where do I start each day?',
       steps: [
-        'Review the announcement stats first.',
-        'Use the quick guide when you need a reminder of your role limits.',
-        'Return here for a simple snapshot of current barangay-level activity.',
+        'Open the Dashboard to see what is waiting for your barangay.',
+        'Click a count to open that list already filtered.',
       ],
-      href: '/barangay/dashboard',
-      hrefLabel: 'Open dashboard',
+      link: { to: '/barangay/dashboard', label: 'Open the dashboard' },
     },
     {
-      title: 'Manage barangay announcements',
-      description: 'Barangay admins handle updates that stay within their barangay scope.',
-      icon: Megaphone,
+      id: 'announce',
+      question: 'How do I post a barangay announcement?',
       steps: [
-        'Open Announcements to create or update barangay-level posts.',
-        'Check scope and details carefully before publishing.',
-        'Use the editor for content, images, and schedule changes.',
+        'Open Announcements and press New announcement. It goes only to residents of your barangay.',
+        'Add up to 5 photos; the first is the cover.',
+        'Publish now, save a draft, or set a Publish on date.',
       ],
-      href: '/barangay/announcements',
-      hrefLabel: 'Open announcements',
+      link: { to: '/barangay/announcements', label: 'Open announcements' },
     },
     {
-      title: 'Review barangay programs and reports',
-      description: 'Programs and reports are the other main working areas in the barangay portal.',
-      icon: Gift,
+      id: 'programs',
+      question: 'How do I review program applications?',
       steps: [
-        'Open Programs to review local program information.',
-        'Open Reports when you need summary information for your barangay portal.',
-        'Use the account menu for profile and basic account actions.',
+        'Open Programs > Applications. Open each one with Review.',
+        'Check every required document, then approve, or not approve with a reason.',
       ],
-      href: '/barangay/programs',
-      hrefLabel: 'Open programs',
+      link: { to: '/barangay/programs', label: 'Open programs' },
     },
-  ],
-}
-
-const quickStepMap: Record<Variant, string[]> = {
-  municipal: [
-    'Review dashboard counts first.',
-    'Open the page that matches the task: residents, requests, announcements, concerns, programs, or reports.',
-    'Use your profile menu for account basics and this guide page whenever you need a reset.',
+    {
+      id: 'reports',
+      question: 'Where are the reports?',
+      steps: ['Open Reports for barangay summaries and exports.'],
+      link: { to: '/barangay/reports', label: 'Open reports' },
+    },
   ],
   provincial: [
-    'Start from the provincial dashboard.',
-    'Use announcements for province-wide communications.',
-    'Use reports when you need oversight or summaries.',
+    {
+      id: 'announce',
+      question: 'How do I post a province-wide announcement?',
+      steps: [
+        'Open Announcements and press New announcement.',
+        'Under Who sees it, choose All of Zambales, one municipality, or one barangay.',
+        'Add photos, write the message, then publish, save a draft or schedule it.',
+      ],
+      link: { to: '/provincial/announcements', label: 'Open announcements' },
+    },
+    {
+      id: 'reports',
+      question: 'How do I see how the towns are doing?',
+      steps: [
+        'Open Reports for province-wide summaries by municipality.',
+        'Export a report when you need to share it.',
+      ],
+      link: { to: '/provincial/reports', label: 'Open reports' },
+    },
+  ],
+}
+
+const RULES: Record<Variant, string[]> = {
+  municipal: [
+    'You can act only on residents and requests in your own municipality.',
+    'Viewing an ID or selfie needs a reason and is recorded.',
+    'Never ask a resident for their password or for card or bank details.',
   ],
   barangay: [
-    'Start from the barangay dashboard.',
-    'Use announcements and programs for day-to-day local work.',
-    'Use reports for overview and your profile menu for account basics.',
+    'You can act only on residents of your own barangay.',
+    'Municipal staff handle ID verification and transfers.',
+  ],
+  provincial: [
+    'Provincial staff publish to the whole province and read reports; municipal staff process residents and requests.',
   ],
 }
 
-const roleTitles: Record<Variant, string> = {
-  municipal: 'How to use the admin portal',
-  provincial: 'How to use the provincial portal',
-  barangay: 'How to use the barangay portal',
-}
-
-const roleDescriptions: Record<Variant, string> = {
-  municipal: 'This guide covers the real screens available to municipal admins in the current frontend.',
-  provincial: 'This guide covers the current provincial admin screens exposed in the frontend.',
-  barangay: 'This guide covers the current barangay admin screens exposed in the frontend.',
-}
-
-const roleNotes: Record<Variant, string> = {
-  municipal: 'Municipal admins work within their assigned municipality and do not gain edit control over items outside that scope.',
-  provincial: 'Provincial admins focus on province-level screens and province-wide announcements.',
-  barangay: 'Barangay admins stay within barangay-level responsibilities and pages.',
+const TITLES: Record<Variant, string> = {
+  municipal: 'Staff guide: municipal office',
+  barangay: 'Staff guide: barangay office',
+  provincial: 'Staff guide: provincial office',
 }
 
 export default function AdminGuideContent({ variant }: { variant: Variant }) {
-  const sections = sectionMap[variant]
-  const quickSteps = quickStepMap[variant]
+  const [query, setQuery] = useState('')
+  const topics = TOPICS[variant]
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    if (!q) return topics
+    return topics.filter((topic) => [topic.question, ...topic.steps, ...(topic.notes || [])].some((x) => x.toLowerCase().includes(q)))
+  }, [query, topics])
 
   return (
-    <div className="space-y-8">
-      <section className="rounded-lg border border-white/60 bg-white p-6 shadow-md md:p-8">
-        <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
-          <div className="max-w-3xl">
-            <div className="inline-flex items-center gap-2 rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold uppercase tracking-[0.18em] text-slate-700">
-              <BookOpen className="h-3.5 w-3.5" />
-              Admin guide
-            </div>
-            <h1 className="mt-4 text-3xl font-bold tracking-tight text-slate-900 md:text-4xl">
-              {roleTitles[variant]}
-            </h1>
-            <p className="mt-3 text-base leading-7 text-slate-600 md:text-lg">{roleDescriptions[variant]}</p>
-          </div>
+    <div className="space-y-6">
+      <header className="max-w-3xl">
+        <h1 className="text-2xl font-semibold text-slate-900">{TITLES[variant]}</h1>
+        <p className="mt-1 text-sm text-slate-600">Short answers to the tasks you do most. Pick a question or search.</p>
+        <label className="relative mt-4 block max-w-xl">
+          <span className="sr-only">Search the guide</span>
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden="true" />
+          <input type="search" className="input-field pl-9" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="e.g. transfer, payment, schedule" />
+        </label>
+      </header>
 
-          <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-4">
-            <div className="inline-flex items-center gap-2 text-sm font-semibold text-slate-700">
-              <ShieldCheck className="h-4 w-4" />
-              Scope reminder
-            </div>
-            <p className="mt-2 max-w-xs text-sm leading-6 text-slate-600">{roleNotes[variant]}</p>
-          </div>
-        </div>
-
-        <div className="mt-6 grid gap-4 md:grid-cols-3">
-          {quickSteps.map((step, index) => (
-            <div key={step} className="rounded-lg border border-slate-200 bg-slate-50 p-4">
-              <div className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-slate-900 text-xs font-semibold text-white">
-                {index + 1}
-              </div>
-              <p className="mt-3 text-sm leading-6 text-slate-600">{step}</p>
-            </div>
+      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_18rem]">
+        <div className="min-w-0 space-y-4">
+          {visible.length === 0 ? (
+            <p className="rounded-lg border border-slate-200 bg-white p-5 text-sm text-slate-700">No topic matches that search.</p>
+          ) : visible.map((topic) => (
+            <section key={topic.id} id={topic.id} className="rounded-lg border border-slate-200 bg-white p-5">
+              <h2 className="font-semibold text-slate-900">{topic.question}</h2>
+              <ol className="mt-3 list-decimal space-y-1.5 pl-5 text-sm text-slate-700 marker:font-semibold marker:text-navy-700">
+                {topic.steps.map((step) => <li key={step} className="pl-1 leading-relaxed">{step}</li>)}
+              </ol>
+              {topic.notes?.length ? (
+                <div className="mt-3 border-l-2 border-navy-200 pl-3 text-sm text-slate-600">
+                  {topic.notes.map((note) => <p key={note}>{note}</p>)}
+                </div>
+              ) : null}
+              {topic.link ? <Link to={topic.link.to} className="btn btn-secondary mt-4">{topic.link.label}</Link> : null}
+            </section>
           ))}
         </div>
-      </section>
-
-      <section className="grid gap-6 xl:grid-cols-2">
-        {sections.map((section) => (
-          <GuideCard key={section.title} section={section} />
-        ))}
-      </section>
-
-      <section className="rounded-lg border border-slate-200 bg-white p-6 shadow-sm">
-        <h2 className="text-2xl font-bold text-slate-900">What to remember</h2>
-        <ul className="mt-4 space-y-3 text-sm leading-6 text-slate-600">
-          <li>Use the dashboard first, then open the page that matches the task you need to finish.</li>
-          <li>Keep announcements, requests, residents, and reports in their own pages instead of trying to manage everything from one screen.</li>
-          <li>If you are unsure where a task belongs, return to this guide instead of guessing inside the portal.</li>
-        </ul>
-      </section>
-    </div>
-  )
-}
-
-function GuideCard({ section }: { section: GuideSection }) {
-  const Icon = section.icon
-
-  return (
-    <article className="rounded-lg border border-slate-200 bg-white p-6 shadow-sm transition hover:shadow-md">
-      <div className="inline-flex h-12 w-12 items-center justify-center rounded-lg bg-slate-100 text-slate-700">
-        <Icon className="h-6 w-6" />
+        <aside className="h-fit rounded-lg border border-slate-200 bg-white p-5 text-sm">
+          <h2 className="font-semibold text-slate-900">Rules that always apply</h2>
+          <ul className="mt-2 list-disc space-y-1.5 pl-5 text-slate-700">
+            {RULES[variant].map((rule) => <li key={rule}>{rule}</li>)}
+          </ul>
+        </aside>
       </div>
-      <h2 className="mt-4 text-xl font-bold text-slate-900">{section.title}</h2>
-      <p className="mt-2 text-sm leading-6 text-slate-600">{section.description}</p>
-      <ol className="mt-4 space-y-3 text-sm leading-6 text-slate-600">
-        {section.steps.map((step, index) => (
-          <li key={step} className="flex gap-3">
-            <span className="mt-0.5 inline-flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full bg-slate-900 text-xs font-semibold text-white">
-              {index + 1}
-            </span>
-            <span>{step}</span>
-          </li>
-        ))}
-      </ol>
-      <Link
-        to={section.href}
-        className="mt-5 inline-flex items-center rounded-lg bg-sky-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-sky-700"
-      >
-        {section.hrefLabel}
-      </Link>
-    </article>
+    </div>
   )
 }

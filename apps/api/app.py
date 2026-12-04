@@ -206,7 +206,7 @@ def create_app(config_class=Config):
 
     # CSRF defence for the cross-site refresh cookie: browsers always send Origin
     # on cross-origin writes, so reject state-changing requests from any site that
-    # is not ours. Server-to-server callers (Stripe, pg_cron) send no Origin.
+    # is not ours. Server-to-server callers (pg_cron) send no Origin.
     @app.before_request
     def reject_untrusted_origin():
         if request.method in ('GET', 'HEAD', 'OPTIONS'):
@@ -264,7 +264,6 @@ def create_app(config_class=Config):
         issues_bp,
         benefits_bp,
         special_status_bp,
-        stripe_webhook_bp,
     )
     from apps.api.routes.admin import admin_bp
     from apps.api.routes.superadmin import superadmin_bp
@@ -279,7 +278,6 @@ def create_app(config_class=Config):
     app.register_blueprint(issues_bp)
     app.register_blueprint(benefits_bp)
     app.register_blueprint(special_status_bp)
-    app.register_blueprint(stripe_webhook_bp)
     app.register_blueprint(admin_bp)
     app.register_blueprint(superadmin_bp)
     app.register_blueprint(internal_bp)
@@ -444,8 +442,13 @@ def create_app(config_class=Config):
 app = create_app()
 
 if __name__ == '__main__':
+    # Local development only: build, migrate and seed the Docker database.
+    # The debug reloader starts a second process; only the first one prepares.
+    if os.environ.get('WERKZEUG_RUN_MAIN') is None:
+        from apps.api.scripts.dev_setup import prepare_local_database
+        prepare_local_database(app)
     app.run(
         host='0.0.0.0',
-        port=5000,
+        port=int(os.getenv("PORT", "5000")),
         debug=app.config['DEBUG']
     )

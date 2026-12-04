@@ -87,8 +87,10 @@ def get_database_url():
             parsed = urlparse(url)
             query_params = parse_qs(parsed.query)
             
-            # Add sslmode=require if not already set (required for Supabase)
-            if 'sslmode' not in query_params:
+            # Add sslmode=require if not already set (required for Supabase).
+            # The local Docker database has no TLS, so local hosts are left alone.
+            is_local_host = (parsed.hostname or '') in ('localhost', '127.0.0.1', '::1', 'db', 'host.docker.internal')
+            if 'sslmode' not in query_params and not is_local_host:
                 query_params['sslmode'] = ['require']
             
             # Rebuild the URL with updated query params
@@ -232,7 +234,8 @@ class Config:
     # Database
     SQLALCHEMY_DATABASE_URI = get_database_url()
     SQLALCHEMY_TRACK_MODIFICATIONS = False
-    SQLALCHEMY_ECHO = DEBUG
+    # Print every SQL statement only when asked (SQL_ECHO=true); it floods the console.
+    SQLALCHEMY_ECHO = os.getenv('SQL_ECHO', 'false').lower() == 'true'
     
     # SQLAlchemy Engine Options - dynamically configured based on database type
     SQLALCHEMY_ENGINE_OPTIONS = get_engine_options()
@@ -412,7 +415,6 @@ class Config:
 class DevelopmentConfig(Config):
     """Development configuration"""
     DEBUG = True
-    SQLALCHEMY_ECHO = True
 
 
 class ProductionConfig(Config):

@@ -8,7 +8,7 @@ import { useAppStore } from '@/lib/store'
 import { useCachedFetch } from '@/lib/useCachedFetch'
 import { CACHE_KEYS, invalidateMultiple } from '@/lib/dataStore'
 import Stepper from '@/components/ui/Stepper'
-import { EmptyState } from '@munlink/ui'
+import { EmptyState, SkeletonList } from '@munlink/ui'
 import MunicipalitySelect from '@/components/MunicipalitySelect'
 import { statusLabel, statusInfo, TONE_PILL } from '@/lib/requestStatus'
 import { useLang } from '@/lib/i18n'
@@ -111,7 +111,7 @@ export default function DocumentsPage() {
       const { setMunicipality } = useAppStore.getState()
       const userMunId = (user as any).municipality_id
       const userMunName = (user as any).municipality_name
-      
+
       // Create municipality object from user data
       setMunicipality({
         id: userMunId,
@@ -244,7 +244,7 @@ export default function DocumentsPage() {
             <button className="btn-secondary" onClick={() => navigate('/documents')}>New Request</button>
           </div>
           {loadingMy ? (
-            <div className="text-sm text-gray-600">Loading...</div>
+            <SkeletonList rows={3} avatar={false} label="Loading requests" />
           ) : myRequests.length === 0 ? (
             <EmptyState
               icon="document"
@@ -263,7 +263,7 @@ export default function DocumentsPage() {
                     <div className="text-xs text-gray-600 truncate">{r.request_number}</div>
                   </div>
                   <div className="flex items-center gap-2 sm:justify-end shrink-0">
-                    <span className={`px-2.5 py-1 text-xs rounded-full border ${TONE_PILL[statusInfo(r.status).tone]}`}>{statusLabel(r.status, lang)}</span>
+                    <span className={`px-2.5 py-1 text-xs rounded-full border ${TONE_PILL[statusInfo(r.status).tone]}`}>{statusLabel(r.status, lang, String(r.delivery_method || '').toLowerCase() === 'digital')}</span>
                     <Link to={`/dashboard/requests/${r.id}`} className="btn-ghost text-blue-700">Open</Link>
                   </div>
                 </div>
@@ -308,7 +308,7 @@ export default function DocumentsPage() {
             <EmptyState
               icon="document"
               title="No document types available"
-              description={!selectedMunicipality 
+              description={!selectedMunicipality
                 ? "Please select a municipality to view available document types."
                 : "No document types have been configured for this municipality yet. Check back later."}
             />
@@ -391,8 +391,8 @@ export default function DocumentsPage() {
                     }}
                     featureDescription="Request a document from your municipality"
                   >
-                    <button 
-                      className="btn-primary inline-flex items-center gap-2" 
+                    <button
+                      className="btn-primary inline-flex items-center gap-2"
                       disabled={isAuthenticated && (!selectedTypeId || !selectedMunicipality)}
                     >
                       <span>Continue</span>

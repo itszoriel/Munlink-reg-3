@@ -1,15 +1,14 @@
 import { StatusBadge, Card, EmptyState } from '@munlink/ui'
 import TownPicker from '@/components/TownPicker'
 import { useMemo, useState } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
-import { Plus } from 'lucide-react'
 import GatedAction from '@/components/GatedAction'
 import { useAppStore } from '@/lib/store'
 import { useCachedFetch } from '@/lib/useCachedFetch'
 import { CACHE_KEYS, invalidateMultiple } from '@/lib/dataStore'
 import { issuesApi, mediaUrl, showToast } from '@/lib/api'
 import Modal from '@/components/ui/Modal'
-import FileUploader from '@/components/ui/FileUploader'
+import { MediaPicker, ModalActions, releaseMedia, type MediaItem } from '@munlink/ui'
+import { usePickerLabels } from '@/lib/pickerLabels'
 
 type Problem = {
   id: string | number
@@ -42,10 +41,11 @@ export default function ProblemsPage() {
   const [creating, setCreating] = useState(false)
   const [form, setForm] = useState<any>({ category_id: '', title: '', description: '', specific_location: '', latitude: '', longitude: '' })
   const [createdId, setCreatedId] = useState<number | null>(null)
+  const [photos, setPhotos] = useState<MediaItem[]>([])
+  const pickerLabels = usePickerLabels()
   const [tab, setTab] = useState<'all' | 'mine'>('all')
   const [page, setPage] = useState(1)
   const [openId, setOpenId] = useState<string | number | null>(null)
-  const [fabExpanded, setFabExpanded] = useState(false)
   
   // Municipality scoping
   const userMunicipalityId = (user as any)?.municipality_id
@@ -172,7 +172,7 @@ export default function ProblemsPage() {
                 }}
                 featureDescription="Report a concern in your municipality"
               >
-                <button className="btn btn-primary text-sm sm:ml-auto hidden sm:inline-flex" disabled={isMismatch} title={isMismatch ? 'Reporting is limited to your municipality' : undefined}>Report a Concern</button>
+                <button className="btn btn-primary w-full sm:ml-auto sm:w-auto" disabled={isMismatch} title={isMismatch ? 'Reporting is limited to your municipality' : undefined}>Report a Concern</button>
               </GatedAction>
             </div>
           </div>
@@ -227,156 +227,82 @@ export default function ProblemsPage() {
           )}
         </>
       )}
-      <Modal isOpen={open} onClose={() => { setOpen(false); setForm({ category_id: '', title: '', description: '' }); setCreatedId(null) }} title="Report a Concern">
-        <div className="space-y-3">
+      <Modal
+        isOpen={open}
+        onClose={() => { if (creating) return; releaseMedia(photos); setPhotos([]); setOpen(false); setForm({ category_id: '', title: '', description: '', specific_location: '', latitude: '', longitude: '' }); setCreatedId(null) }}
+        title="Report a concern"
+        footer={
+          <ModalActions>
+            <button type="button" className="btn btn-secondary" disabled={creating} onClick={() => { releaseMedia(photos); setPhotos([]); setOpen(false) }}>Cancel</button>
+            <button type="button" className="btn btn-primary" disabled={creating || !form.category_id || !form.title || !form.description || !form.specific_location?.trim()} onClick={async () => {
+              if (isMismatch) return
+              setCreating(true)
+              try {
+                let id = createdId
+                if (!id) {
+                  const payload: any = { category_id: Number(form.category_id), title: form.title, description: form.description, specific_location: form.specific_location }
+                  if (form.latitude) payload.latitude = parseFloat(form.latitude)
+                  if (form.longitude) payload.longitude = parseFloat(form.longitude)
+                  const res = await issuesApi.create(payload)
+                  id = res?.data?.issue?.id || null
+                  setCreatedId(id)
+                }
+                if (id) {
+                  for (const photo of photos) {
+                    if (photo.kind !== 'new') continue
+                    const formData = new FormData()
+                    formData.set('file', photo.file)
+                    await issuesApi.upload(id, formData)
+                  }
+                }
+                invalidateMultiple([CACHE_KEYS.ISSUES, CACHE_KEYS.MY_ISSUES])
+                releaseMedia(photos)
+                setPhotos([])
+                setCreatedId(null)
+                setForm({ category_id: '', title: '', description: '', specific_location: '', latitude: '', longitude: '' })
+                setOpen(false)
+                showToast('Concern reported. The municipal office will review it.', 'success')
+              } catch (e: any) {
+                showToast(e?.response?.data?.error || 'Could not send the report. Press Send again to retry.', 'error')
+              } finally {
+                setCreating(false)
+              }
+            }}>{creating ? 'Sending...' : 'Send report'}</button>
+          </ModalActions>
+        }
+      >
+        <div className="space-y-4">
+          <MediaPicker items={photos} onChange={setPhotos} max={5} label="Photos (optional)"
+            hint="Show the problem clearly. Up to 5 photos." labels={pickerLabels} disabled={creating} />
           <div>
-            <label className="block text-sm font-medium mb-1">Category</label>
-            <select className="input-field" value={form.category_id} onChange={(e) => setForm({ ...form, category_id: e.target.value })}>
-              <option value="">Select category</option>
+            <label htmlFor="issue-category" className="mb-1 block text-sm font-medium text-slate-800">Category</label>
+            <select id="issue-category" className="input-field" value={form.category_id} onChange={(e) => setForm({ ...form, category_id: e.target.value })}>
+              <option value="">Choose a category</option>
               {categories.map((c: any) => (<option key={c.id} value={c.id}>{c.name}</option>))}
             </select>
           </div>
           <div>
-            <label className="block text-sm font-medium mb-1">Title</label>
-            <input className="input-field" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
+            <label htmlFor="issue-title" className="mb-1 block text-sm font-medium text-slate-800">What is the problem?</label>
+            <input id="issue-title" className="input-field" maxLength={200} value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="e.g. Broken streetlight" />
           </div>
           <div>
-            <label className="block text-sm font-medium mb-1">Description</label>
-            <textarea className="input-field" rows={4} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
+            <label htmlFor="issue-desc" className="mb-1 block text-sm font-medium text-slate-800">Details</label>
+            <textarea id="issue-desc" className="input-field resize-y" rows={4} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
           </div>
           <div>
-            <label className="block text-sm font-medium mb-1">Address / Specific Location</label>
-            <input className="input-field" placeholder="e.g., Sitio A, Barangay B (near landmark)" value={form.specific_location} onChange={(e) => setForm({ ...form, specific_location: e.target.value })} />
-            <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <input className="input-field text-sm" placeholder="Latitude (optional)" value={form.latitude} onChange={(e) => setForm({ ...form, latitude: e.target.value })} />
-              <input className="input-field text-sm" placeholder="Longitude (optional)" value={form.longitude} onChange={(e) => setForm({ ...form, longitude: e.target.value })} />
-            </div>
+            <label htmlFor="issue-location" className="mb-1 block text-sm font-medium text-slate-800">Where exactly?</label>
+            <input id="issue-location" className="input-field" placeholder="e.g. Sitio A, Barangay B, near the chapel" value={form.specific_location} onChange={(e) => setForm({ ...form, specific_location: e.target.value })} />
+            <details className="mt-2 text-sm">
+              <summary className="cursor-pointer text-slate-600">Add map coordinates (optional)</summary>
+              <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <input className="input-field" inputMode="decimal" aria-label="Latitude" placeholder="Latitude" value={form.latitude} onChange={(e) => setForm({ ...form, latitude: e.target.value })} />
+                <input className="input-field" inputMode="decimal" aria-label="Longitude" placeholder="Longitude" value={form.longitude} onChange={(e) => setForm({ ...form, longitude: e.target.value })} />
+              </div>
+            </details>
           </div>
-          <div className="flex justify-end">
-            <button className="btn btn-primary" disabled={creating || !form.category_id || !form.title || !form.description} onClick={async () => {
-              if (isMismatch) return
-              setCreating(true)
-              try {
-                if (!form.specific_location.trim()) { showToast('Please enter the address or specific location.', 'error'); setCreating(false); return }
-                const payload: any = { category_id: Number(form.category_id), title: form.title, description: form.description, specific_location: form.specific_location }
-                if (form.latitude) payload.latitude = parseFloat(form.latitude)
-                if (form.longitude) payload.longitude = parseFloat(form.longitude)
-                const res = await issuesApi.create(payload)
-                const id = res?.data?.issue?.id
-                setCreatedId(id || null)
-                showToast('Concern reported successfully', 'success')
-                // Invalidate caches to reflect new issue immediately
-                invalidateMultiple([CACHE_KEYS.ISSUES, CACHE_KEYS.MY_ISSUES])
-              } finally {
-                setCreating(false)
-              }
-            }}>{creating ? 'Submitting...' : 'Submit Report'}</button>
-          </div>
-          {createdId && (
-            <div className="pt-2 border-t">
-              <div className="text-sm mb-2">Upload evidence (optional)</div>
-              <FileUploader accept="image/*,.pdf" multiple onFiles={async (files) => {
-                const max = 5
-                const toUpload = Array.from(files).slice(0, max)
-                for (const f of toUpload) {
-                  const formData = new FormData()
-                  formData.set('file', f)
-                  try {
-                    await issuesApi.upload(createdId, formData)
-                  } catch {}
-                }
-                // Invalidate caches after uploads to refresh issue details
-                invalidateMultiple([CACHE_KEYS.ISSUES, CACHE_KEYS.MY_ISSUES])
-                setOpen(false)
-              }} />
-            </div>
-          )}
         </div>
       </Modal>
 
-      {/* Mobile FAB - Floating Action Button - positioned above mobile nav */}
-      {/* HIDDEN when modal is open */}
-      <AnimatePresence>
-        {!open && (
-          <motion.div 
-            className="fixed bottom-20 right-4 z-50 sm:hidden fab-mobile"
-            initial={{ opacity: 0, scale: 0.8 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.8 }}
-            transition={{ duration: 0.2 }}
-          >
-        <GatedAction
-          required="fullyVerified"
-          onAllowed={() => {
-            if (fabExpanded) {
-              if (isMismatch) { alert('Reporting is limited to your registered municipality'); return }
-              setOpen(true)
-              setFabExpanded(false)
-            } else {
-              setFabExpanded(true)
-            }
-          }}
-          featureDescription="Report a concern in your municipality"
-        >
-          <motion.button
-            className="relative flex items-center justify-center bg-ocean-600 text-white shadow-lg transition-shadow"
-            disabled={isMismatch}
-            animate={{
-              width: fabExpanded ? 180 : 56,
-              height: 56,
-              borderRadius: fabExpanded ? 28 : 28,
-            }}
-            transition={{
-              type: "spring",
-              stiffness: 400,
-              damping: 25,
-            }}
-            whileTap={{ scale: 0.95 }}
-            onClick={() => {}}
-          >
-            <AnimatePresence mode="wait">
-              {fabExpanded ? (
-                <motion.div
-                  key="expanded"
-                  className="flex items-center gap-2 px-4"
-                  initial={{ opacity: 0, scale: 0.8 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.8 }}
-                  transition={{ duration: 0.15 }}
-                >
-                  <Plus className="w-5 h-5 flex-shrink-0" />
-                  <span className="text-sm font-medium whitespace-nowrap">Report Concern</span>
-                </motion.div>
-              ) : (
-                <motion.div
-                  key="collapsed"
-                  initial={{ opacity: 0, rotate: -90 }}
-                  animate={{ opacity: 1, rotate: 0 }}
-                  exit={{ opacity: 0, rotate: 90 }}
-                  transition={{ duration: 0.15 }}
-                >
-                  <Plus className="w-6 h-6" />
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </motion.button>
-        </GatedAction>
-          </motion.div>
-        )}
-      </AnimatePresence>
-        
-      {/* Backdrop to close FAB when clicking outside - must be separate from FAB container */}
-        <AnimatePresence>
-        {fabExpanded && !open && (
-            <motion.div
-            className="fixed inset-0 z-40 sm:hidden fab-mobile-backdrop"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setFabExpanded(false)}
-            />
-          )}
-        </AnimatePresence>
     </div>
   )
 }

@@ -4,20 +4,40 @@ import { useLocation } from 'react-router-dom'
 import { useAdminStore } from '../lib/store'
 import { useCachedFetch } from '../lib/useCachedFetch'
 import { CACHE_KEYS, invalidateMultiple } from '../lib/dataStore'
-import { DataTable, Modal, Button, EmptyState } from '@munlink/ui'
-import { X, Check, RotateCcw, Pause, ExternalLink, Hourglass } from 'lucide-react'
-import TransferRequestCard from '../components/transfers/TransferRequestCard'
+import { Modal, ModalActions, EmptyState, RefreshBar, SkeletonList, SkeletonTable } from '@munlink/ui'
+import { ArrowRight, Check, Hourglass, Lock, Search } from 'lucide-react'
 import TransferRequestModal from '../components/transfers/TransferRequestModal'
 import { WatermarkedImageViewer } from '../components/WatermarkedImageViewer'
 import { ViewIDReasonModal } from '../components/ViewIDReasonModal'
+
+type ResidentStatus = 'verified' | 'pending' | 'suspended'
+type Tab = 'residents' | 'transfers' | 'special_status'
+
+const STATUS_PILL: Record<ResidentStatus, { label: string; cls: string }> = {
+  verified: { label: 'Verified', cls: 'pill-success' },
+  pending: { label: 'Waiting for review', cls: 'pill-warning' },
+  suspended: { label: 'Suspended', cls: 'pill-error' },
+}
+
+const SPECIAL_LABEL: Record<string, string> = { student: 'Student', pwd: 'PWD', senior: 'Senior citizen' }
+
+const TRANSFER_PILL: Record<string, { label: string; cls: string }> = {
+  pending: { label: 'Waiting for origin town', cls: 'pill-warning' },
+  approved: { label: 'Waiting for new town', cls: 'pill-ocean' },
+  rejected: { label: 'Denied', cls: 'pill-error' },
+  accepted: { label: 'Completed', cls: 'pill-success' },
+}
+
+/** Toolbar controls share one height (40 px) and one radius so they line up. */
+const control = 'min-h-[40px] rounded-md border border-slate-300 bg-white text-sm text-slate-800'
 
 export default function Residents() {
   const location = useLocation()
   const adminMunicipalityName = useAdminStore((s) => s.user?.admin_municipality_name || s.user?.municipality_name)
   const adminMunicipalitySlug = useAdminStore((s) => s.user?.admin_municipality_slug || s.user?.municipality_slug)
   const adminMunicipalityId = useAdminStore((s) => (s.user as any)?.admin_municipality_id || (s.user as any)?.municipality_id)
-  const [activeTab, setActiveTab] = useState<'residents'|'transfers'|'special_status'>('residents')
-  const [filter, setFilter] = useState<'all' | 'verified' | 'pending' | 'suspended'>('all')
+  const [activeTab, setActiveTab] = useState<Tab>('residents')
+  const [filter, setFilter] = useState<'all' | ResidentStatus>('all')
   const [specialStatusFilter, setSpecialStatusFilter] = useState<'all' | 'student' | 'pwd' | 'senior' | 'none'>('all')
   const [searchQuery, setSearchQuery] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -29,34 +49,34 @@ export default function Residents() {
   const [statusDetailOpen, setStatusDetailOpen] = useState(false)
   const [statusActionLoading, setStatusActionLoading] = useState<string | null>(null)
   const [page, setPage] = useState(1)
-  const perPage = 10
+  const perPage = 20
   const [munMap, setMunMap] = useState<Record<number, string>>({})
 
-  // Use cached fetch for residents
-  const { data: residentsData, loading, update: updateResidents } = useCachedFetch(
+  // Verified, waiting and suspended residents in this admin's scope.
+  const { data: residentsData, loading, refreshing, update: updateResidents } = useCachedFetch(
     CACHE_KEYS.RESIDENTS,
     async () => {
-      const [verifiedRes, pendingRes] = await Promise.all([
-        userApi.getVerifiedUsers(1, 100),
+      const [verifiedRes, pendingRes, suspendedRes] = await Promise.all([
+        userApi.getVerifiedUsers(1, 500),
         userApi.getPendingUsers(),
+        userApi.getSuspendedUsers(1, 500).catch(() => ({ data: [] } as any)),
       ])
-      return { verified: verifiedRes, pending: pendingRes }
+      return { verified: verifiedRes, pending: pendingRes, suspended: suspendedRes }
     },
-    { staleTime: 2 * 60 * 1000 }
+    { staleTime: 60 * 1000, refreshInterval: 2 * 60 * 1000 },
   )
 
-  // Approved special statuses for resident badges
   const { data: approvedStatusesData, refetch: refetchApprovedStatuses } = useCachedFetch(
     'special_statuses_approved',
     () => specialStatusAdminApi.listAll({ status: 'approved', per_page: 100 }),
-    { staleTime: 2 * 60 * 1000 }
+    { staleTime: 2 * 60 * 1000 },
   )
 
-  // Pending special status requests (admin review)
+  // Always loaded so the tab can show how many are waiting.
   const { data: pendingStatusesData, loading: loadingPendingStatuses, refetch: refetchPendingStatuses } = useCachedFetch(
     'special_statuses_pending',
     () => specialStatusAdminApi.listPending(pendingStatusType !== 'all' ? { type: pendingStatusType } : {}),
-    { staleTime: 2 * 60 * 1000, enabled: activeTab === 'special_status', dependencies: [pendingStatusType, activeTab] }
+    { staleTime: 60 * 1000, refreshInterval: 2 * 60 * 1000, dependencies: [pendingStatusType] },
   )
 
   const activeStatusMap = useMemo(() => {
@@ -67,102 +87,96 @@ export default function Residents() {
       const userId = Number(s.user_id)
       if (!userId) return
       if (!map[userId]) map[userId] = []
-      if (s.status_type && !map[userId].includes(s.status_type)) {
-        map[userId].push(s.status_type)
-      }
+      if (s.status_type && !map[userId].includes(s.status_type)) map[userId].push(s.status_type)
     })
     return map
   }, [approvedStatusesData])
 
-  // Process residents data
   const rows = useMemo(() => {
     if (!residentsData) return []
-    const verified = ((residentsData as any)?.verified?.data || (residentsData as any)?.verified?.users || [])
-    const pending = ((residentsData as any)?.pending?.users || (residentsData as any)?.pending?.data?.users || [])
-
-    let unified = [
-      ...verified.map((u: any) => ({ ...u, __status: 'verified' })),
-      ...pending.map((u: any) => ({ ...u, __status: 'pending' })),
-    ]
-
-    // Scope to admin's municipality (prefer numeric id to avoid string mismatches)
+    const pick = (res: any) => res?.data || res?.users || res?.data?.users || []
+    const byId = new Map<string, any>()
+    // Later lists win: a suspended account is suspended even if it was verified.
+    for (const [list, status] of [[pick((residentsData as any).verified), 'verified'], [pick((residentsData as any).pending), 'pending'], [pick((residentsData as any).suspended), 'suspended']] as const) {
+      for (const u of list as any[]) {
+        const key = String(u.id ?? u.user_id)
+        byId.set(key, { ...u, __status: u.is_active === false ? 'suspended' : status })
+      }
+    }
+    let unified = Array.from(byId.values())
     if (adminMunicipalityId) {
       unified = unified.filter((u: any) => Number(u.municipality_id) === Number(adminMunicipalityId))
     } else if (adminMunicipalityName || adminMunicipalitySlug) {
-      unified = unified.filter((u: any) => {
-        const name = (u.municipality_name || '').toLowerCase()
-        const slug = (u.municipality_slug || '').toLowerCase()
-        const wantName = (adminMunicipalityName || '').toLowerCase()
-        const wantSlug = (adminMunicipalitySlug || '').toLowerCase()
-        return (wantName && name === wantName) || (wantSlug && slug === wantSlug)
-      })
+      const wantName = (adminMunicipalityName || '').toLowerCase()
+      const wantSlug = (adminMunicipalitySlug || '').toLowerCase()
+      unified = unified.filter((u: any) => (wantName && (u.municipality_name || '').toLowerCase() === wantName) || (wantSlug && (u.municipality_slug || '').toLowerCase() === wantSlug))
     }
-
     return unified.map((u: any) => ({
-      id: u.id ? String(u.id) : u.user_id ? String(u.user_id) : u.username || 'USER',
+      id: String(u.id ?? u.user_id),
       name: [u.first_name, u.last_name].filter(Boolean).join(' ') || u.username || u.email || 'Unknown',
       email: u.email || '',
-      phone: u.phone_number || '',
+      phone: u.mobile_number || u.phone_number || '',
+      barangay: u.barangay_name || '',
       municipality: u.municipality_name || 'Not assigned',
-      status: u.__status || (u.is_active === false ? 'suspended' : (u.admin_verified ? 'verified' : (u.admin_verified === false ? 'pending' : 'pending'))),
+      status: u.__status as ResidentStatus,
       joined: (u.created_at || '').slice(0, 10),
-      avatar: (u.first_name?.[0] || 'U') + (u.last_name?.[0] || ''),
+      initials: ((u.first_name?.[0] || 'U') + (u.last_name?.[0] || '')).toUpperCase(),
       profile_picture: u.profile_picture,
-      special_statuses: activeStatusMap[Number(u.id)] || activeStatusMap[Number(u.user_id)] || [],
+      special_statuses: activeStatusMap[Number(u.id ?? u.user_id)] || [],
     }))
   }, [residentsData, adminMunicipalityId, adminMunicipalityName, adminMunicipalitySlug, activeStatusMap])
 
-  // Transfers filters & pagination
-  const [transferStatus, setTransferStatus] = useState<'all'|'pending'|'approved'|'rejected'|'accepted'>('all')
+  // Transfers
+  const [transferStatus, setTransferStatus] = useState<'all' | 'pending' | 'approved' | 'rejected' | 'accepted'>('all')
   const [transferQuery, setTransferQuery] = useState('')
-  const [transferSort, setTransferSort] = useState<'created_at'|'status'>('created_at')
-  const [transferOrder, setTransferOrder] = useState<'asc'|'desc'>('desc')
   const [transferPage, setTransferPage] = useState(1)
-  const transferPerPage = 12
-
-  // Use cached fetch for transfer requests
+  const transferPerPage = 20
   const { data: transfersData, loading: loadingTransfers, update: updateTransfers } = useCachedFetch(
     CACHE_KEYS.TRANSFERS,
     () => {
-      const params: any = { page: transferPage, per_page: transferPerPage, sort: transferSort, order: transferOrder }
+      const params: any = { page: transferPage, per_page: transferPerPage, sort: 'created_at', order: 'desc' }
       if (transferStatus !== 'all') params.status = transferStatus
       if (transferQuery) params.q = transferQuery
       return transferAdminApi.list(params)
     },
-    { dependencies: [transferStatus, transferQuery, transferSort, transferOrder, transferPage], staleTime: 2 * 60 * 1000 }
+    { dependencies: [transferStatus, transferQuery, transferPage], staleTime: 60 * 1000, refreshInterval: 2 * 60 * 1000 },
   )
   const transfers = ((transfersData as any)?.data?.transfers || (transfersData as any)?.transfers || []) as any[]
   const pendingStatuses = ((pendingStatusesData as any)?.data?.statuses || (pendingStatusesData as any)?.statuses || []) as any[]
+  const transfersNeedingMe = transfers.filter((t) =>
+    (t.status === 'pending' && Number(t.from_municipality_id) === Number(adminMunicipalityId))
+    || (t.status === 'approved' && Number(t.to_municipality_id) === Number(adminMunicipalityId))).length
 
-  // Load municipalities map for ID -> name
   useEffect(() => {
     let cancelled = false
-    const loadMuns = async () => {
-      try {
-        const res = await municipalitiesApi.list()
-        const data = (res as any)?.data || res
-        const list = data?.municipalities || data || []
-        const map: Record<number, string> = {}
-        for (const m of list) {
-          if (m?.id) map[Number(m.id)] = m.name || m.slug || String(m.id)
-        }
-        if (!cancelled) setMunMap(map)
-      } catch {}
-    }
-    loadMuns()
+    municipalitiesApi.list().then((res: any) => {
+      const data = res?.data || res
+      const list = data?.municipalities || data || []
+      const map: Record<number, string> = {}
+      for (const m of list) if (m?.id) map[Number(m.id)] = m.name || m.slug || String(m.id)
+      if (!cancelled) setMunMap(map)
+    }).catch(() => undefined)
     return () => { cancelled = true }
   }, [])
 
-  const updateTransferStatus = async (id: number, status: 'approved'|'rejected'|'accepted') => {
+  const updateTransferStatus = async (t: any, status: 'approved' | 'rejected' | 'accepted') => {
+    const name = t.resident_name || `resident #${t.user_id}`
+    const prompts: Record<typeof status, string> = {
+      approved: `Release ${name} to ${munMap[Number(t.to_municipality_id)] || 'the new town'}? The new town still has to accept.`,
+      rejected: `Deny the transfer of ${name}? They stay registered here.`,
+      accepted: `Accept ${name} as a resident here? Their account moves to this town and needs ID review again.`,
+    }
+    if (!window.confirm(prompts[status])) return
     try {
-      setActionLoading(`t-${id}`)
-      await transferAdminApi.updateStatus(id, status)
+      setActionLoading(`t-${t.id}`)
+      await transferAdminApi.updateStatus(t.id, status)
       updateTransfers((prev: any) => {
-        const transfers = (prev?.data?.transfers || prev?.transfers || [])
-        const updated = transfers.map((t: any) => t.id === id ? { ...t, status, updated_at: new Date().toISOString() } : t)
+        const list = (prev?.data?.transfers || prev?.transfers || [])
+        const updated = list.map((x: any) => x.id === t.id ? { ...x, status, updated_at: new Date().toISOString() } : x)
         return prev?.data ? { ...prev, data: { ...prev.data, transfers: updated } } : { ...prev, transfers: updated }
       })
-      showToast(`Transfer ${status}`, 'success')
+      if (status === 'accepted') invalidateMultiple([CACHE_KEYS.RESIDENTS, CACHE_KEYS.PENDING_VERIFICATIONS])
+      showToast(status === 'approved' ? 'Transfer released' : status === 'rejected' ? 'Transfer denied' : 'Resident accepted', 'success')
     } catch (e: any) {
       showToast(handleApiError(e), 'error')
     } finally {
@@ -170,43 +184,27 @@ export default function Residents() {
     }
   }
 
-  // Auto-open from query param ?open=<id>
   useEffect(() => {
-    const params = new URLSearchParams(location.search)
-    const openId = params.get('open')
+    const openId = new URLSearchParams(location.search).get('open')
     if (!openId) return
     const found = rows.find((r) => String(r.id) === String(openId))
     if (found) openResident(found)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.search, rows])
 
   const filtered = useMemo(() => {
-    const result = rows.filter((r) => {
-      const matchesStatus = filter === 'all' || r.status === filter
-      const matchesSearch = r.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        r.email.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        String(r.id).toLowerCase().includes(searchQuery.toLowerCase())
-      let matchesSpecial = true
-      if (specialStatusFilter === 'none') {
-        matchesSpecial = (r.special_statuses || []).length === 0
-      } else if (specialStatusFilter !== 'all') {
-        matchesSpecial = (r.special_statuses || []).includes(specialStatusFilter)
-      }
-      return matchesStatus && matchesSearch && matchesSpecial
-    })
-    // Default: Sort alphabetically by name (Last Name, First Name)
-    result.sort((a, b) => a.name.localeCompare(b.name))
-    return result
+    const q = searchQuery.trim().toLowerCase()
+    return rows
+      .filter((r) => (filter === 'all' || r.status === filter)
+        && (!q || r.name.toLowerCase().includes(q) || r.email.toLowerCase().includes(q) || r.id.includes(q) || r.barangay.toLowerCase().includes(q))
+        && (specialStatusFilter === 'all' || (specialStatusFilter === 'none' ? r.special_statuses.length === 0 : r.special_statuses.includes(specialStatusFilter))))
+      // Waiting residents first, then by name.
+      .sort((a, b) => Number(b.status === 'pending') - Number(a.status === 'pending') || a.name.localeCompare(b.name))
   }, [rows, filter, searchQuery, specialStatusFilter])
 
-  // Reset to first page on filter/search changes
   useEffect(() => { setPage(1) }, [filter, searchQuery, specialStatusFilter])
-
-  // Pagination calculations
-  // DataTable handles pagination UI; we keep only page indices
-  const startIdx = (page - 1) * perPage
-  const endIdx = Math.min(startIdx + perPage, filtered.length)
-  const visible = filtered.slice(startIdx, endIdx)
-  
+  const pageCount = Math.max(1, Math.ceil(filtered.length / perPage))
+  const visible = filtered.slice((page - 1) * perPage, page * perPage)
 
   const counts = useMemo(() => ({
     all: rows.length,
@@ -220,52 +218,28 @@ export default function Residents() {
     setDetailOpen(true)
   }
 
-  // openResidentByUserId removed in favor of dedicated transfer modal
-
-  const updateRowStatus = (userId: string, status: 'verified' | 'pending' | 'suspended') => {
-    // Update the cache with new status
+  const updateRowStatus = (userId: string, status: ResidentStatus) => {
     updateResidents((prev: any) => {
       if (!prev) return prev
-      const updateList = (list: any[]) => list.map((u: any) => 
-        String(u.id) === String(userId) || String(u.user_id) === String(userId) 
-          ? { ...u, __status: status, admin_verified: status === 'verified', is_active: status !== 'suspended' }
-          : u
-      )
+      const patch = (list: any[]) => list.map((u: any) => (String(u.id ?? u.user_id) === String(userId)
+        ? { ...u, __status: status, admin_verified: status === 'verified', is_active: status !== 'suspended' } : u))
       return {
         ...prev,
-        verified: { ...prev.verified, data: updateList(prev.verified?.data || prev.verified?.users || []) },
-        pending: { ...prev.pending, users: updateList(prev.pending?.users || prev.pending?.data?.users || []) },
+        verified: { ...prev.verified, data: patch(prev.verified?.data || prev.verified?.users || []) },
+        pending: { ...prev.pending, users: patch(prev.pending?.users || prev.pending?.data?.users || []) },
+        suspended: { ...prev.suspended, data: patch(prev.suspended?.data || prev.suspended?.users || []) },
       }
     })
-    // If details are open for this user, keep basic status in sync
     setSelected((prev: any | null) => (prev && String(prev.id) === String(userId) ? { ...prev, status } : prev))
-  }
-
-  const handleApprove = async (e: any, resident: any) => {
-    e.stopPropagation()
-    const id = String(resident.id)
-    try {
-      setError(null)
-      setActionLoading(id)
-      await userApi.verifyUser(Number(id))
-      updateRowStatus(id, 'verified')
-      // Invalidate caches to reflect verification immediately
-      invalidateMultiple([CACHE_KEYS.RESIDENTS, CACHE_KEYS.PENDING_VERIFICATIONS, CACHE_KEYS.DASHBOARD])
-    } catch (err: any) {
-      setError(handleApiError(err))
-    } finally {
-      setActionLoading(null)
-    }
+    invalidateMultiple([CACHE_KEYS.RESIDENTS, CACHE_KEYS.PENDING_VERIFICATIONS, CACHE_KEYS.DASHBOARD])
   }
 
   const handleSuspendToggle = async (resident: any) => {
     const id = String(resident.id)
     const suspending = resident.status !== 'suspended'
-    const reason = window.prompt(
-      suspending
-        ? 'Why are you suspending this resident? They will be signed out of every device.'
-        : 'Why are you reactivating this resident?'
-    )
+    const reason = window.prompt(suspending
+      ? 'Why are you suspending this resident? They will be signed out of every device.'
+      : 'Why are you reactivating this resident?')
     if (reason === null) return
     if (reason.trim().length < 5) {
       setError('Please enter a reason of at least 5 characters.')
@@ -281,7 +255,6 @@ export default function Residents() {
         const res: any = await userApi.reactivateUser(Number(id), reason.trim())
         updateRowStatus(id, res?.user?.admin_verified ? 'verified' : 'pending')
       }
-      invalidateMultiple([CACHE_KEYS.RESIDENTS, CACHE_KEYS.PENDING_VERIFICATIONS, CACHE_KEYS.DASHBOARD])
     } catch (err: any) {
       setError(handleApiError(err))
     } finally {
@@ -289,328 +262,265 @@ export default function Residents() {
     }
   }
 
-  const handleReject = async (e: any, resident: any) => {
-    e.stopPropagation()
-    const id = String(resident.id)
-    try {
-      const reason = window.prompt('Enter a reason for rejection (optional):', 'Verification rejected by admin') || 'Verification rejected by admin'
-      setError(null)
-      setActionLoading(id)
-      await userApi.rejectUser(Number(id), reason)
-      updateRowStatus(id, 'suspended')
-      // Invalidate caches to reflect rejection immediately
-      invalidateMultiple([CACHE_KEYS.RESIDENTS, CACHE_KEYS.PENDING_VERIFICATIONS, CACHE_KEYS.DASHBOARD])
-    } catch (err: any) {
-      setError(handleApiError(err))
-    } finally {
-      setActionLoading(null)
-    }
-  }
+  const tabs: { key: Tab; label: string; count: number }[] = [
+    { key: 'residents', label: 'Residents', count: counts.pending },
+    { key: 'transfers', label: 'Transfers', count: transfersNeedingMe },
+    { key: 'special_status', label: 'Special status', count: pendingStatuses.length },
+  ]
 
   return (
-    <div className="min-h-screen">
-      <div className="">
-        <div className="">
-          <div className="flex items-start justify-between gap-3 mb-6">
-            <div>
-              <h1 className="text-3xl font-bold text-neutral-900">Residents</h1>
-              <p className="text-neutral-600">Manage verified residents, and municipality transfer requests</p>
-            </div>
-          </div>
-          <div className="mb-6">
-            <div className="inline-flex rounded-lg border border-neutral-200 bg-white overflow-hidden">
-              {[
-                { key: 'residents', label: 'Residents' },
-                { key: 'transfers', label: 'Transfer Requests' },
-                { key: 'special_status', label: 'Special Status Requests' },
-              ].map((t: any) => (
-                <button key={t.key}
-                  onClick={() => setActiveTab(t.key)}
-                  className={`px-4 py-2 text-sm font-medium ${activeTab===t.key? 'bg-ocean-600 text-white' : 'bg-white text-neutral-700 hover:bg-neutral-50'}`}
-                >{t.label}</button>
+    <div className="space-y-5">
+      <div>
+        <h1 className="text-2xl font-semibold text-slate-900">Residents</h1>
+        <p className="mt-1 text-sm text-slate-600">
+          Verify new residents, handle transfers between towns, and review student, PWD and senior requests
+          {adminMunicipalityName ? ` for ${adminMunicipalityName}` : ''}.
+        </p>
+      </div>
+
+      <div className="inline-flex max-w-full overflow-x-auto rounded-md border border-slate-300 bg-white p-0.5" role="tablist" aria-label="Residents sections">
+        {tabs.map((t) => (
+          <button key={t.key} type="button" role="tab" aria-selected={activeTab === t.key} onClick={() => setActiveTab(t.key)}
+            className={`inline-flex min-h-[36px] flex-shrink-0 items-center gap-2 rounded px-3 text-sm font-medium transition-colors duration-150 ${
+              activeTab === t.key ? 'bg-navy-700 text-white' : 'text-slate-700 hover:bg-slate-50'
+            }`}>
+            {t.label}
+            {t.count > 0 ? (
+              <span className={`rounded px-1.5 text-xs tabular-nums ${activeTab === t.key ? 'bg-white/20' : 'bg-amber-100 text-amber-900'}`} aria-label={`${t.count} waiting`}>{t.count}</span>
+            ) : null}
+          </button>
+        ))}
+      </div>
+
+      {error ? <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">{error}</p> : null}
+
+      {activeTab === 'residents' ? (
+        <section className="space-y-3">
+          <div className="flex flex-col gap-2 lg:flex-row lg:items-center">
+            <label className="relative min-w-0 flex-1">
+              <span className="sr-only">Search residents</span>
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden="true" />
+              <input type="search" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Name, email, barangay or ID number" className={`${control} w-full pl-9 pr-3 focus:border-navy-600 focus:outline-none focus:ring-2 focus:ring-navy-600/25`} />
+            </label>
+            <div className="-mx-1 flex gap-1.5 overflow-x-auto px-1" role="group" aria-label="Account status">
+              {([
+                ['all', 'All', counts.all],
+                ['pending', 'Waiting', counts.pending],
+                ['verified', 'Verified', counts.verified],
+                ['suspended', 'Suspended', counts.suspended],
+              ] as const).map(([value, label, count]) => (
+                <button key={value} type="button" aria-pressed={filter === value} onClick={() => setFilter(value)}
+                  className={`inline-flex min-h-[40px] flex-shrink-0 items-center gap-1.5 rounded-md border px-3 text-sm font-medium transition-colors duration-150 ${
+                    filter === value ? 'border-navy-700 bg-navy-700 text-white' : 'border-slate-300 bg-white text-slate-800 hover:border-slate-400'
+                  }`}>
+                  {label}
+                  <span className={`rounded px-1.5 text-xs tabular-nums ${filter === value ? 'bg-white/20' : 'bg-slate-100 text-slate-600'}`}>{count}</span>
+                </button>
               ))}
             </div>
+            <select aria-label="Special status" className={`${control} input-field min-h-[40px] lg:w-48`} value={specialStatusFilter}
+              onChange={(e) => setSpecialStatusFilter(e.target.value as any)}>
+              <option value="all">Any special status</option>
+              <option value="student">Students</option>
+              <option value="pwd">PWD</option>
+              <option value="senior">Senior citizens</option>
+              <option value="none">No special status</option>
+            </select>
+            {adminMunicipalityName ? (
+              <span className={`${control} inline-flex items-center gap-2 bg-slate-50 px-3 text-slate-700`} title="Your account is limited to this municipality">
+                <Lock className="h-4 w-4 text-slate-500" aria-hidden="true" />
+                <span className="truncate">{adminMunicipalityName}</span>
+              </span>
+            ) : null}
           </div>
 
-          {/* Residents Toolbar: Search + Filters */}
-          {activeTab==='residents' && (
-          <div className="bg-white rounded-lg p-4 md:p-6 shadow-lg border border-white/50 mb-6">
-            <div className="flex flex-col lg:flex-row gap-3 lg:gap-4 items-stretch">
-              <div className="flex-1 min-w-0">
-                <div className="relative">
-                  <input type="search" name="resident_search" id="resident-search" aria-label="Search residents by name, email, or ID number" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="Search by name, email, or ID number..." className="w-full pl-12 pr-4 py-3 bg-neutral-50 border border-neutral-200 rounded-lg focus:outline-none focus:border-ocean-500 focus:ring-2 focus:ring-ocean-500/20 transition-all" />
-                  <svg className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-neutral-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
-                </div>
-              </div>
-              <div className="w-full lg:w-auto -mx-2 px-2 overflow-x-auto lg:overflow-visible">
-                <div className="inline-flex items-center gap-2">
-                  {[
-                    { value: 'all', label: 'All Status', count: counts.all },
-                    { value: 'verified', label: 'Verified', count: counts.verified },
-                    { value: 'pending', label: 'Pending', count: counts.pending },
-                    { value: 'suspended', label: 'Suspended', count: counts.suspended },
-                  ].map((status) => (
-                    <button
-                      key={status.value}
-                      onClick={() => setFilter(status.value as any)}
-                      aria-pressed={filter === status.value}
-                      className={`shrink-0 px-4 py-2 rounded-lg font-medium transition-all ${filter === status.value ? 'bg-ocean-gradient text-white shadow-lg' : 'bg-neutral-50 text-neutral-700 hover:bg-neutral-100'}`}
-                    >
-                      {status.label}
-                      <span className={`ml-2 px-2 py-0.5 rounded-full text-xs ${filter === status.value ? 'bg-white/20' : 'bg-neutral-200'}`}>{status.count}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div className="w-full lg:w-auto">
-                <select
-                  className="w-full lg:w-auto border rounded-lg px-3 py-2 text-sm"
-                  value={specialStatusFilter}
-                  onChange={(e) => setSpecialStatusFilter(e.target.value as any)}
-                >
-                  <option value="all">All Special Status</option>
-                  <option value="student">Students</option>
-                  <option value="pwd">PWD</option>
-                  <option value="senior">Senior</option>
-                  <option value="none">No Status</option>
-                </select>
-              </div>
-              {/* Municipality is scoped by admin permissions; show a locked chip instead of a selector */}
-              {adminMunicipalityName && (
-                <div className="chip-locked w-full lg:w-auto">
-                  <svg className="w-4 h-4 text-neutral-500" viewBox="0 0 20 20" fill="currentColor"><path d="M10 2a4 4 0 00-4 4v2H5a2 2 0 00-2 2v6a2 2 0 002 2h10a2 2 0 002-2v-6a2 2 0 00-2-2h-1V6a4 4 0 00-4-4zm-2 6V6a2 2 0 114 0v2H8z"/></svg>
-                  <span className="truncate">{adminMunicipalityName}</span>
-                </div>
-              )}
-            </div>
-          </div>
-          )}
+          <RefreshBar active={refreshing} />
 
-          {/* Transfer Requests Tab */}
-          {activeTab==='transfers' && (
-          <div className="bg-white rounded-lg p-6 shadow-lg border border-white/50 mb-6">
-            <div className="flex items-center justify-between mb-4">
-              <div>
-                <h2 className="text-xl font-semibold">Municipality Transfer Requests</h2>
-                <p className="text-neutral-600 text-sm">Approve (outgoing) or accept (incoming) transfers for {adminMunicipalityName}</p>
-              </div>
-            </div>
-            {/* Filters */}
-            <div className="mb-4 flex flex-col md:flex-row gap-3 md:items-center">
-              <div className="flex-1 min-w-0">
-                <input className="w-full border rounded px-3 py-2 text-sm" value={transferQuery} onChange={(e)=> { setTransferPage(1); setTransferQuery(e.target.value) }} placeholder="Search by resident, email, or transfer #" />
-              </div>
-              <div className="flex gap-2">
-                <select className="border rounded px-2 py-1 text-sm" value={transferStatus} onChange={(e)=> { setTransferPage(1); setTransferStatus(e.target.value as any) }}>
-                  <option value="all">All</option>
-                  <option value="pending">Pending</option>
-                  <option value="approved">Approved</option>
-                  <option value="rejected">Denied</option>
-                  <option value="accepted">Completed</option>
-                </select>
-                <select className="border rounded px-2 py-1 text-sm" value={transferSort} onChange={(e)=> setTransferSort(e.target.value as any)}>
-                  <option value="created_at">Newest</option>
-                  <option value="status">Status</option>
-                </select>
-                <select className="border rounded px-2 py-1 text-sm" value={transferOrder} onChange={(e)=> setTransferOrder(e.target.value as any)}>
-                  <option value="desc">Desc</option>
-                  <option value="asc">Asc</option>
-                </select>
-              </div>
-            </div>
-            {loadingTransfers ? (
-              <div className="text-sm text-neutral-600">Loading transfers…</div>
-            ) : transfers.length === 0 ? (
-              <EmptyState
-                icon="users"
-                title={transferStatus !== 'all' ? "No transfers match this status" : "No transfer requests"}
-                description={transferStatus !== 'all' ? "Try selecting a different status filter." : "Residents haven't submitted any municipality transfer requests yet."}
-                action={transferStatus !== 'all' ? (
-                  <button className="btn btn-secondary" onClick={() => { setTransferStatus('all') }}>Clear Filter</button>
-                ) : undefined}
-              />
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
-                {transfers.map((t: any) => {
-                  const canApprove = Number(t.from_municipality_id) === Number(adminMunicipalityId)
-                  const canAccept = Number(t.to_municipality_id) === Number(adminMunicipalityId)
-                  return (
-                    <TransferRequestCard
-                      key={t.id}
-                      t={t}
-                      munMap={munMap}
-                      canApprove={canApprove}
-                      canDeny={canApprove}
-                      canAccept={canAccept}
-                      onApprove={() => updateTransferStatus(t.id, 'approved')}
-                      onDeny={() => updateTransferStatus(t.id, 'rejected')}
-                      onAccept={() => updateTransferStatus(t.id, 'accepted')}
-                      onView={() => { setSelected(t); setDetailOpen(true) }}
-                      onHistory={async () => { setSelected(t); setDetailOpen(true) }}
-                    />
-                  )
-                })}
-              </div>
-            )}
-          </div>
-          )}
-
-          {/* Special Status Requests Tab */}
-          {activeTab==='special_status' && (
-          <div className="bg-white rounded-lg p-6 shadow-lg border border-white/50 mb-6">
-            <div className="flex items-center justify-between mb-4">
-              <div>
-                <h2 className="text-xl font-semibold">Pending Special Status Requests</h2>
-                <p className="text-neutral-600 text-sm">Review student, PWD, and senior citizen applications.</p>
-              </div>
-            </div>
-            <div className="mb-4 flex flex-col md:flex-row gap-3 md:items-center">
-              <div className="flex-1 min-w-0">
-                <select
-                  className="w-full md:w-64 border rounded px-3 py-2 text-sm"
-                  value={pendingStatusType}
-                  onChange={(e) => setPendingStatusType(e.target.value as any)}
-                >
-                  <option value="all">All Types</option>
-                  <option value="student">Student</option>
-                  <option value="pwd">PWD</option>
-                  <option value="senior">Senior</option>
-                </select>
-              </div>
-              <div className="text-sm text-neutral-500">{pendingStatuses.length} pending</div>
-            </div>
-            {loadingPendingStatuses ? (
-              <div className="text-sm text-neutral-600">Loading requests…</div>
-            ) : pendingStatuses.length === 0 ? (
-              <EmptyState
-                icon="document"
-                title="No pending special status requests"
-                description="You're all caught up."
-              />
-            ) : (
-              <div className="space-y-3">
-                {pendingStatuses.map((s: any) => (
-                  <div key={s.id} className="rounded-lg border bg-white px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                    <div>
-                      <div className="font-semibold">
-                        {(s.user?.first_name || '') + ' ' + (s.user?.last_name || '') || s.user?.username || 'Resident'}
-                      </div>
-                      <div className="text-sm text-neutral-600">
-                        {String(s.status_type || '').toUpperCase()} • Submitted {String(s.created_at || '').slice(0, 10)}
-                      </div>
-                    </div>
-                    <button
-                      className="btn btn-secondary w-full sm:w-auto"
-                      onClick={() => { setStatusDetail(s); setStatusDetailOpen(true) }}
-                    >
-                      Review
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-          )}
-
-          {/* Residents Table */}
-          {activeTab==='residents' && (
-          <DataTable
-            className="data-table bg-white "
-            columns={[
-              { key: 'resident', header: 'Resident', className: 'md:col-span-3 xl:col-span-3', render: (r: any) => (
-                <div className="flex items-center h-10 gap-3 min-w-0">
-                  {r.profile_picture ? (
-                    <img src={mediaUrl(r.profile_picture)} alt={r.name} className="w-10 h-10 rounded-lg object-cover" />
-                  ) : (
-                    <div className="w-10 h-10 rounded-lg bg-ocean-gradient text-white flex items-center justify-center font-bold">{r.avatar}</div>
-                  )}
-                  <div className="min-w-0">
-                    <div className="font-medium truncate">{r.name}</div>
-                    {Array.isArray(r.special_statuses) && r.special_statuses.length > 0 && (
-                      <div className="flex flex-wrap gap-1 mt-1">
-                        {r.special_statuses.map((s: string) => (
-                          <span
-                            key={`${r.id}-${s}`}
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${
-                              s === 'student'
-                                ? 'bg-blue-100 text-blue-700'
-                                : s === 'pwd'
-                                  ? 'bg-purple-100 text-purple-700'
-                                  : 'bg-green-100 text-green-700'
-                            }`}
-                          >
-                            {s.toUpperCase()}
+          {loading ? (
+            <SkeletonTable rows={6} columns={4} label="Loading residents" />
+          ) : filtered.length === 0 ? (
+            <EmptyState icon="users" title={rows.length ? 'No residents match' : 'No residents yet'}
+              description={rows.length ? 'Change the search or filters.' : 'Residents who register in your town appear here.'} />
+          ) : (
+            <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+              <table className="w-full text-sm">
+                <thead className="hidden bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-600 md:table-header-group">
+                  <tr>
+                    <th scope="col" className="px-4 py-2.5">Resident</th>
+                    <th scope="col" className="px-4 py-2.5">Contact</th>
+                    <th scope="col" className="px-4 py-2.5">Status</th>
+                    <th scope="col" className="px-4 py-2.5 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {visible.map((r) => (
+                    <tr key={r.id} className="flex flex-col gap-2 px-4 py-3 md:table-row md:px-0 md:py-0 hover:bg-slate-50">
+                      <td className="md:px-4 md:py-3">
+                        <button type="button" onClick={() => openResident(r)} className="flex min-w-0 items-center gap-3 text-left">
+                          {r.profile_picture ? (
+                            <img src={mediaUrl(r.profile_picture)} alt="" className="h-10 w-10 flex-shrink-0 rounded-full object-cover" />
+                          ) : (
+                            <span aria-hidden="true" className="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full bg-navy-50 text-sm font-semibold text-navy-800">{r.initials}</span>
+                          )}
+                          <span className="min-w-0">
+                            <span className="block truncate font-medium text-slate-900">{r.name}</span>
+                            <span className="block truncate text-xs text-slate-500">
+                              {[r.barangay, r.special_statuses.map((s) => SPECIAL_LABEL[s] || s).join(', ')].filter(Boolean).join(' · ') || `Joined ${r.joined}`}
+                            </span>
                           </span>
-                        ))}
-                      </div>
-                    )}
+                        </button>
+                      </td>
+                      <td className="min-w-0 text-slate-700 md:max-w-[16rem] md:px-4 md:py-3">
+                        <span className="block truncate">{r.email}</span>
+                        {r.phone ? <span className="block truncate text-xs text-slate-500">{r.phone}</span> : null}
+                      </td>
+                      <td className="md:px-4 md:py-3">
+                        <span className={`pill ${STATUS_PILL[r.status].cls}`}>{STATUS_PILL[r.status].label}</span>
+                      </td>
+                      <td className="md:px-4 md:py-3">
+                        <div className="flex gap-2 md:justify-end">
+                          {r.status === 'pending' ? (
+                            <button type="button" className="btn btn-primary" onClick={() => openResident(r)}>Review ID</button>
+                          ) : (
+                            <>
+                              <button type="button" className="btn btn-secondary" onClick={() => openResident(r)}>Open</button>
+                              <button type="button" className={`btn btn-ghost ${r.status === 'suspended' ? '' : 'text-red-700 hover:bg-red-50'}`}
+                                disabled={actionLoading === r.id} onClick={() => void handleSuspendToggle(r)}>
+                                {actionLoading === r.id ? 'Saving...' : r.status === 'suspended' ? 'Reactivate' : 'Suspend'}
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {pageCount > 1 ? (
+                <div className="flex items-center justify-between gap-2 border-t border-slate-200 px-4 py-3 text-sm text-slate-600">
+                  <span>{(page - 1) * perPage + 1}–{Math.min(page * perPage, filtered.length)} of {filtered.length}</span>
+                  <div className="flex gap-2">
+                    <button type="button" className="btn btn-secondary" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>Previous</button>
+                    <button type="button" className="btn btn-secondary" disabled={page >= pageCount} onClick={() => setPage((p) => p + 1)}>Next</button>
                   </div>
                 </div>
-              ) },
-              { key: 'contact', header: 'Contact', className: 'md:col-span-2 xl:col-span-3', render: (r: any) => (
-                <div className="flex items-center h-10 min-w-0">
-                  <span className="truncate" title={`${r.email}${r.phone ? ` • ${r.phone}` : ''}`}>{r.email}{r.phone ? ` • ${r.phone}` : ''}</span>
-                </div>
-              ) },
-              { key: 'municipality', header: 'Municipality', className: 'md:col-span-2 xl:col-span-2', render: (r: any) => (
-                <div className="flex items-center h-10">{r.municipality}</div>
-              ) },
-              { key: 'status', header: 'Status', className: 'md:col-span-3 xl:col-span-2', render: (r: any) => (
-                <div className="flex items-center h-10">
-                  <span className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-sm font-medium ${r.status === 'verified' ? 'bg-forest-100 text-forest-700' : r.status === 'pending' ? 'bg-yellow-100 text-yellow-700' : 'bg-red-100 text-red-700'}`}>
-                    {r.status === 'verified' && <Check className="w-4 h-4" aria-hidden="true" />}
-                    {r.status === 'pending' && <Hourglass className="w-4 h-4" aria-hidden="true" />}
-                    <span>{r.status.charAt(0).toUpperCase() + r.status.slice(1)}</span>
-                  </span>
-                </div>
-              ) },
-              { key: 'actions', header: 'Actions', className: 'md:col-span-2 xl:col-span-2 text-right', render: (r: any) => (
-                <div className="flex items-center justify-end h-10 gap-1 whitespace-nowrap">
-                  {r.status === 'pending' ? (
-                    <>
-                      <button title="Reject" aria-label="Reject" className="icon-btn danger" onClick={(e: React.MouseEvent) => { e.stopPropagation(); handleReject(e as any, r) }} disabled={actionLoading === String(r.id)}>
-                        <X className="w-4 h-4" aria-hidden="true" />
-                      </button>
-                      <button title="Approve" aria-label="Approve" className="icon-btn primary" onClick={(e: React.MouseEvent) => { e.stopPropagation(); handleApprove(e as any, r) }} disabled={actionLoading === String(r.id)}>
-                        <Check className="w-4 h-4" aria-hidden="true" />
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <button
-                        className="btn-secondary min-h-[36px] px-3 py-1.5 text-sm"
-                        onClick={(e: React.MouseEvent) => {
-                          e.stopPropagation()
-                          void handleSuspendToggle(r)
-                        }}
-                        disabled={actionLoading === String(r.id)}
-                        title={r.status==='suspended' ? 'Reactivate account' : 'Suspend account'}
-                        aria-label={r.status==='suspended' ? `Reactivate ${r.name || 'resident'}` : `Suspend ${r.name || 'resident'}`}
-                      >
-                        {r.status==='suspended' ? (
-                          <><RotateCcw className="w-4 h-4" aria-hidden="true" />Reactivate</>
-                        ) : (
-                          <><Pause className="w-4 h-4 text-red-700" aria-hidden="true" />Suspend</>
-                        )}
-                      </button>
-                      <button title="Open" aria-label="Open" className="icon-btn" onClick={(e: React.MouseEvent) => { e.stopPropagation(); openResident(r) }}>
-                        <ExternalLink className="w-4 h-4" aria-hidden="true" />
-                      </button>
-                    </>
-                  )}
-                </div>
-              ) },
-            ]}
-            data={visible}
-            onRowClick={(row: any) => openResident(row)}
-            emptyState={loading ? 'Loading…' : (error ? error : 'No residents found')}
-            pagination={{ page, pageSize: perPage, total: filtered.length, onChange: (p: number) => setPage(p) }}
-          />
+              ) : null}
+            </div>
           )}
-        </div>
-      </div>
-      {/* Detail Modal */}
-      {detailOpen && activeTab==='residents' && (
+        </section>
+      ) : null}
+
+      {activeTab === 'transfers' ? (
+        <section className="space-y-3">
+          <p className="text-sm text-slate-600">
+            A move takes two steps: the resident's current town releases them, then the new town accepts them. Accepted residents go through ID review again.
+          </p>
+          <div className="flex flex-col gap-2 md:flex-row">
+            <label className="relative min-w-0 flex-1">
+              <span className="sr-only">Search transfers</span>
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden="true" />
+              <input type="search" className={`${control} w-full pl-9 pr-3`} value={transferQuery}
+                onChange={(e) => { setTransferPage(1); setTransferQuery(e.target.value) }} placeholder="Resident, email or transfer number" />
+            </label>
+            <select aria-label="Transfer status" className={`${control} input-field min-h-[40px] md:w-56`} value={transferStatus}
+              onChange={(e) => { setTransferPage(1); setTransferStatus(e.target.value as any) }}>
+              <option value="all">All transfers</option>
+              <option value="pending">Waiting for origin town</option>
+              <option value="approved">Waiting for new town</option>
+              <option value="accepted">Completed</option>
+              <option value="rejected">Denied</option>
+            </select>
+          </div>
+          {loadingTransfers ? (
+            <SkeletonList rows={3} avatar={false} label="Loading transfers" />
+          ) : transfers.length === 0 ? (
+            <EmptyState icon="users" title={transferStatus !== 'all' || transferQuery ? 'No transfers match' : 'No transfer requests'}
+              description="Residents ask to move from the MunLink site. Requests for your town appear here." />
+          ) : (
+            <ul className="divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 bg-white">
+              {transfers.map((t: any) => {
+                const status = String(t.status || 'pending').toLowerCase()
+                const pill = TRANSFER_PILL[status] || { label: status, cls: 'pill-neutral' }
+                const outgoing = Number(t.from_municipality_id) === Number(adminMunicipalityId)
+                const incoming = Number(t.to_municipality_id) === Number(adminMunicipalityId)
+                const busy = actionLoading === `t-${t.id}`
+                return (
+                  <li key={t.id} className="flex flex-col gap-3 p-4 md:flex-row md:items-center">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className={`pill ${pill.cls}`}>{pill.label}</span>
+                        <span className="pill pill-neutral">{outgoing ? 'Leaving your town' : incoming ? 'Moving to your town' : 'Other towns'}</span>
+                      </div>
+                      <p className="mt-1 font-semibold text-slate-900">{t.resident_name || `Resident #${t.user_id}`}</p>
+                      <p className="flex flex-wrap items-center gap-1.5 text-sm text-slate-600">
+                        <span>{munMap[Number(t.from_municipality_id)] || t.from_municipality_id}</span>
+                        <ArrowRight className="h-3.5 w-3.5 text-slate-400" aria-label="to" />
+                        <span>{[t.to_barangay_name, munMap[Number(t.to_municipality_id)] || t.to_municipality_id].filter(Boolean).join(', ')}</span>
+                        <span className="text-slate-400">·</span>
+                        <span>{String(t.created_at || '').slice(0, 10)}</span>
+                      </p>
+                      {t.notes ? <p className="mt-1 line-clamp-2 text-sm text-slate-600">“{t.notes}”</p> : null}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" className="btn btn-ghost" onClick={() => { setSelected(t); setDetailOpen(true) }}>Details</button>
+                      {status === 'pending' && outgoing ? (
+                        <>
+                          <button type="button" className="btn btn-secondary text-red-700" disabled={busy} onClick={() => updateTransferStatus(t, 'rejected')}>Deny</button>
+                          <button type="button" className="btn btn-primary" disabled={busy} onClick={() => updateTransferStatus(t, 'approved')}>{busy ? 'Saving...' : 'Release'}</button>
+                        </>
+                      ) : null}
+                      {status === 'approved' && incoming ? (
+                        <button type="button" className="btn btn-primary" disabled={busy} onClick={() => updateTransferStatus(t, 'accepted')}>{busy ? 'Saving...' : 'Accept resident'}</button>
+                      ) : null}
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+          {transfers.length === transferPerPage || transferPage > 1 ? (
+            <div className="flex justify-end gap-2">
+              <button type="button" className="btn btn-secondary" disabled={transferPage <= 1} onClick={() => setTransferPage((p) => p - 1)}>Previous</button>
+              <button type="button" className="btn btn-secondary" disabled={transfers.length < transferPerPage} onClick={() => setTransferPage((p) => p + 1)}>Next</button>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
+      {activeTab === 'special_status' ? (
+        <section className="space-y-3">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <select aria-label="Request type" className={`${control} input-field min-h-[40px] sm:w-56`} value={pendingStatusType} onChange={(e) => setPendingStatusType(e.target.value as any)}>
+              <option value="all">All request types</option>
+              <option value="student">Students</option>
+              <option value="pwd">PWD</option>
+              <option value="senior">Senior citizens</option>
+            </select>
+            <span className="text-sm text-slate-500">{pendingStatuses.length} waiting, oldest first</span>
+          </div>
+          {loadingPendingStatuses ? (
+            <SkeletonList rows={3} label="Loading requests" />
+          ) : pendingStatuses.length === 0 ? (
+            <EmptyState icon="document" title="Nothing waiting" description="New student, PWD and senior citizen requests appear here." />
+          ) : (
+            <ul className="divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 bg-white">
+              {[...pendingStatuses].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at))).map((s: any) => (
+                <li key={s.id} className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center">
+                  <div className="min-w-0 flex-1">
+                    <span className="pill pill-ocean">{SPECIAL_LABEL[s.status_type] || s.status_type}</span>
+                    <p className="mt-1 font-semibold text-slate-900">{[s.user?.first_name, s.user?.last_name].filter(Boolean).join(' ') || s.user?.username || 'Resident'}</p>
+                    <p className="text-sm text-slate-600">Sent {String(s.created_at || '').slice(0, 10)}</p>
+                  </div>
+                  <button type="button" className="btn btn-primary" onClick={() => { setStatusDetail(s); setStatusDetailOpen(true) }}>Review</button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      ) : null}
+
+      {detailOpen && activeTab === 'residents' && (
         <ResidentDetailModal
           userId={Number(selected?.id)}
           basic={selected}
@@ -618,7 +528,7 @@ export default function Residents() {
           onStatusChange={(id, status) => updateRowStatus(String(id), status)}
         />
       )}
-      {detailOpen && activeTab==='transfers' && (
+      {detailOpen && activeTab === 'transfers' && (
         <TransferRequestModal open={true} onClose={() => setDetailOpen(false)} transfer={selected} />
       )}
       {statusDetailOpen && (
@@ -636,7 +546,6 @@ export default function Residents() {
     </div>
   )
 }
-
 
 // Detail modal embedded for simplicity
 function ResidentDetailModal({ userId, basic, onClose, onStatusChange }: { userId: number; basic: any; onClose: () => void; onStatusChange: (id: number, status: 'verified' | 'pending' | 'suspended') => void }) {
@@ -731,28 +640,30 @@ function ResidentDetailModal({ userId, basic, onClose, onStatusChange }: { userI
   }
 
   return (
+    <>
     <Modal
       open={true}
       onOpenChange={(o) => { if (!o) onClose() }}
-      title="Resident Details"
+      busy={actionLoading !== null}
+      title={basic?.name || 'Resident'}
+      description={status === 'pending' ? 'Check the ID and selfie, then approve or reject.' : undefined}
       footer={(
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2">
-          {hasData && status === 'pending' && (
-            <>
-              <Button variant="danger" size="sm" onClick={rejectFromModal} disabled={actionLoading !== null}>
-                {actionLoading === 'reject' ? 'Processing…' : 'Reject'}
-              </Button>
-              <Button size="sm" onClick={approveFromModal} disabled={actionLoading !== null}>
-                {actionLoading === 'approve' ? 'Processing…' : 'Approve'}
-              </Button>
-            </>
-          )}
-          <div className="flex-1" />
-          <Button variant="secondary" size="sm" onClick={onClose} disabled={actionLoading !== null}>Close</Button>
-        </div>
+        <ModalActions>
+          <button type="button" className="btn btn-secondary" onClick={onClose} disabled={actionLoading !== null}>Close</button>
+          {hasData && status === 'pending' ? (
+            <button type="button" className="btn btn-secondary text-red-700" onClick={rejectFromModal} disabled={actionLoading !== null}>
+              {actionLoading === 'reject' ? 'Rejecting...' : 'Reject'}
+            </button>
+          ) : null}
+          {hasData && status === 'pending' ? (
+            <button type="button" className="btn btn-success" onClick={approveFromModal} disabled={actionLoading !== null}>
+              {actionLoading === 'approve' ? 'Approving...' : 'Approve resident'}
+            </button>
+          ) : null}
+        </ModalActions>
       )}
     >
-      <div className="max-h-[calc(100vh-320px)] sm:max-h-[calc(100vh-250px)] overflow-y-auto -mx-4 sm:-mx-6 px-4 sm:px-6 pb-4 sm:pb-0">
+      <div>
         {loading && !data && (
           <div className="space-y-4">
             <div className="flex items-start gap-4">
@@ -887,14 +798,14 @@ function ResidentDetailModal({ userId, basic, onClose, onStatusChange }: { userI
         )}
       </div>
 
-      {/* Reason Modal for viewing ID/Selfie */}
+    </Modal>
       <ViewIDReasonModal
         isOpen={!!showReasonModal}
         docType={showReasonModal?.type || 'id_front'}
         onClose={() => setShowReasonModal(null)}
         onConfirm={handleConfirmView}
       />
-    </Modal>
+    </>
   )
 }
 
@@ -1051,13 +962,15 @@ function SpecialStatusDetailModal({
     <Modal
       open={true}
       onOpenChange={(o) => { if (!o) onClose() }}
-      title="Special Status Request"
+      busy={loadingId !== null}
+      title={[detail?.user?.first_name, detail?.user?.last_name].filter(Boolean).join(' ') || 'Special status request'}
+      description={`${SPECIAL_LABEL[detail?.status_type] || detail?.status_type || ''} request`}
       footer={(
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2">
-          <Button variant="secondary" size="sm" onClick={onClose} disabled={loadingId !== null}>Close</Button>
-          <Button variant="danger" size="sm" onClick={reject} disabled={loadingId !== null || detail?.status !== 'pending'}>Reject</Button>
-          <Button size="sm" onClick={approve} disabled={loadingId !== null || detail?.status !== 'pending'}>Approve</Button>
-        </div>
+        <ModalActions>
+          <button type="button" className="btn btn-secondary" onClick={onClose} disabled={loadingId !== null}>Close</button>
+          {detail?.status === 'pending' ? <button type="button" className="btn btn-secondary text-red-700" onClick={reject} disabled={loadingId !== null}>Reject</button> : null}
+          {detail?.status === 'pending' ? <button type="button" className="btn btn-success" onClick={approve} disabled={loadingId !== null}>Approve</button> : null}
+        </ModalActions>
       )}
     >
       <div className="space-y-4">

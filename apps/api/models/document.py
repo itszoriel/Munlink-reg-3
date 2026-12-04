@@ -100,11 +100,11 @@ class DocumentRequest(db.Model):
     user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
     
     # Document Information
-    document_type_id = db.Column(db.Integer, db.ForeignKey('document_types.id'), nullable=False)
+    document_type_id = db.Column(db.Integer, db.ForeignKey('document_types.id'), nullable=False, index=True)
     
     # Location
     municipality_id = db.Column(db.Integer, db.ForeignKey('municipalities.id'), nullable=False)
-    barangay_id = db.Column(db.Integer, db.ForeignKey('barangays.id'), nullable=True)
+    barangay_id = db.Column(db.Integer, db.ForeignKey('barangays.id'), nullable=True, index=True)
     
     # Delivery Method
     delivery_method = db.Column(db.String(20), nullable=False)  # physical, digital
@@ -127,9 +127,9 @@ class DocumentRequest(db.Model):
 
     # Payment fields
     payment_status = db.Column(db.String(20), nullable=True)  # pending, paid, waived
-    payment_intent_id = db.Column(db.String(100), nullable=True)  # Stripe PaymentIntent ID
+    payment_intent_id = db.Column(db.String(100), nullable=True)  # Legacy card-payment reference (card payments were removed)
     paid_at = db.Column(db.DateTime, nullable=True)
-    payment_method = db.Column(db.String(20), nullable=True)  # stripe, manual_qr
+    payment_method = db.Column(db.String(20), nullable=True)  # manual_qr (QR Ph); older rows may say stripe
 
     # Manual QR payment fields
     manual_payment_status = db.Column(db.String(30), nullable=True)  # not_started, proof_uploaded, id_sent, submitted, approved, rejected

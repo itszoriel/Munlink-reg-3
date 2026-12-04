@@ -17,7 +17,7 @@ class Municipality(db.Model):
     slug = db.Column(db.String(100), unique=True, nullable=False)
     
     # Foreign Key to Province
-    province_id = db.Column(db.Integer, db.ForeignKey('provinces.id'), nullable=False)
+    province_id = db.Column(db.Integer, db.ForeignKey('provinces.id'), nullable=False, index=True)
     
     # PSGC Code (Philippine Standard Geographic Code)
     psgc_code = db.Column(db.String(20), unique=True, nullable=False)

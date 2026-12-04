@@ -34,7 +34,7 @@ export default function Problems() {
   const { data: issuesData, loading, error, update: updateItems } = useCachedFetch(
     CACHE_KEYS.ISSUES,
     () => issueApi.getIssues({ status: status === 'all' ? undefined : status, page: 1, per_page: 50 }),
-    { dependencies: [status], staleTime: 2 * 60 * 1000 }
+    { dependencies: [status], staleTime: 60 * 1000, refreshInterval: 60 * 1000 }
   )
 
   const items = ((issuesData as any)?.issues || (issuesData as any)?.data?.issues || []) as Problem[]

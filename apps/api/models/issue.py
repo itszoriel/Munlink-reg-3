@@ -53,7 +53,7 @@ class Issue(db.Model):
     issue_number = db.Column(db.String(50), unique=True, nullable=False)
     
     # Reporter Information
-    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
     
     # Issue Details
     category_id = db.Column(db.Integer, db.ForeignKey('issue_categories.id'), nullable=False)
@@ -62,7 +62,7 @@ class Issue(db.Model):
     
     # Location
     municipality_id = db.Column(db.Integer, db.ForeignKey('municipalities.id'), nullable=False)
-    barangay_id = db.Column(db.Integer, db.ForeignKey('barangays.id'), nullable=True)
+    barangay_id = db.Column(db.Integer, db.ForeignKey('barangays.id'), nullable=True, index=True)
     specific_location = db.Column(db.String(200), nullable=True)
     latitude = db.Column(db.Float, nullable=True)
     longitude = db.Column(db.Float, nullable=True)

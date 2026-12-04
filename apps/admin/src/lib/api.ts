@@ -305,6 +305,10 @@ export const userApi = {
   getVerifiedUsers: (page = 1, perPage = 20): Promise<PaginatedResponse<any>> =>
     apiClient.get(`/api/admin/users/verified?page=${page}&per_page=${perPage}`).then(res => res.data),
 
+  // Suspended or rejected residents in scope
+  getSuspendedUsers: (page = 1, perPage = 500): Promise<PaginatedResponse<any>> =>
+    apiClient.get(`/api/admin/users/verified?status=suspended&page=${page}&per_page=${perPage}`).then(res => res.data),
+
   // Verify a user
   verifyUser: (userId: number): Promise<ApiResponse> =>
     apiClient.post(`/api/admin/users/${userId}/verify`).then(res => res.data),

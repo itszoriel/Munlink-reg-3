@@ -1,7 +1,6 @@
 ﻿import { useEffect, useState, useRef } from 'react'
-import { X } from 'lucide-react'
 import { authApi, mediaUrl, transferApi, showToast, municipalityApi } from '@/lib/api'
-import { Form, FormField, Input, Button } from '@munlink/ui'
+import { Form, FormField, Input, Button, Modal, ModalActions } from '@munlink/ui'
 import { getProvinces, getMunicipalities, getMunicipalityById, getBarangaysByMunicipalityId } from '@/lib/locations'
 import SafeImage from '@/components/SafeImage'
 import SpecialStatusSection from '@/components/SpecialStatusSection'
@@ -449,32 +448,22 @@ export default function ProfilePage() {
         </Form>
       </div>
 
-      {/* Transfer Modal with Province Selection - Full screen on mobile */}
-      {showTransferModal && (
-        <div
-          className="fixed inset-0 bg-black/50 flex items-end sm:items-center justify-center z-50"
-          onClick={() => setShowTransferModal(false)}
-        >
-          <div
-            className="bg-white w-full sm:w-[95%] sm:max-w-md max-h-[90vh] overflow-y-auto rounded-t-lg sm:rounded-lg shadow-lg"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Header */}
-            <div className="sticky top-0 z-10 bg-white border-b px-4 py-3 sm:px-6 sm:py-4 flex items-center justify-between">
-              <h3 className="text-lg font-semibold">Request Location Transfer</h3>
-              <button onClick={() => setShowTransferModal(false)} className="p-2 -mr-2 text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded-full transition-colors" aria-label="Close">
-                <X className="w-5 h-5" aria-hidden="true" />
-              </button>
-            </div>
-
-            {/* Content */}
-            <div className="p-4 sm:p-6">
-              <p className="text-sm text-gray-600 mb-4">
-                Select your new province, municipality, and barangay. This will require approval from your current admin and acceptance by the new municipality.
-              </p>
+      <Modal
+        open={showTransferModal}
+        onOpenChange={(o) => { if (!o) setShowTransferModal(false) }}
+        busy={transferring}
+        title="Move to another town"
+        description="Your current town releases you, then the new town accepts you and checks your ID again."
+        footer={
+          <ModalActions>
+            <button type="button" className="btn btn-secondary" onClick={() => setShowTransferModal(false)} disabled={transferring}>Cancel</button>
+            <button type="submit" form="transfer-form" className="btn btn-primary" disabled={transferring}>{transferring ? 'Sending...' : 'Send request'}</button>
+          </ModalActions>
+        }
+      >
               {transferError && <div className="mb-4 rounded-lg border border-red-200 bg-red-50 text-red-700 px-3 py-2.5 text-sm">{transferError}</div>}
               {transferOk && <div className="mb-4 rounded-lg border border-green-200 bg-green-50 text-green-700 px-3 py-2.5 text-sm">{transferOk}</div>}
-              <form onSubmit={handleTransferSubmit} className="space-y-4">
+              <form id="transfer-form" onSubmit={handleTransferSubmit} className="space-y-4">
                 <div>
                   <label className="block text-sm font-medium mb-1.5">Target Province <span className="text-red-500">*</span></label>
                   <select
@@ -530,21 +519,8 @@ export default function ProfilePage() {
                     required
                   />
                 </div>
-
-                {/* Footer buttons */}
-                <div className="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-2">
-                  <Button type="button" variant="secondary" className="w-full sm:w-auto" onClick={() => setShowTransferModal(false)}>
-                    Cancel
-                  </Button>
-                  <Button type="submit" className="w-full sm:w-auto" disabled={transferring}>
-                    {transferring ? 'Submitting...' : 'Submit Request'}
-                  </Button>
-                </div>
               </form>
-            </div>
-          </div>
-        </div>
-      )}
+      </Modal>
     </div>
   )
 }

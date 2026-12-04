@@ -59,12 +59,6 @@ services:
         value: munlink-files
       - key: SUPABASE_PRIVATE_BUCKET
         value: munlinkprivate-files
-      - key: STRIPE_SECRET_KEY
-        sync: false
-      - key: STRIPE_PUBLISHABLE_KEY
-        sync: false
-      - key: STRIPE_WEBHOOK_SECRET
-        sync: false
       # --- Cross-service URLs (used for CORS, cookies, email links, QR codes) ---
       - key: WEB_URL
         value: https://munlink-zambales-of1v.onrender.com
@@ -115,7 +109,7 @@ services:
     name: munlink-zambales
     runtime: static
     repo: https://github.com/itszoriel/Munlink-reg-3
-    buildCommand: npm ci --no-audit --no-fund && npm run build -w packages/ui && npm run build -w apps/web
+    buildCommand: npm ci --no-audit --no-fund && npm run build -w apps/web
     staticPublishPath: apps/web/dist
     autoDeployTrigger: checksPass   # deploy only after GitHub CI passes
     routes:
@@ -145,7 +139,7 @@ services:
     name: munlink-zambales-admin
     runtime: static
     repo: https://github.com/itszoriel/Munlink-reg-3
-    buildCommand: npm ci --no-audit --no-fund && npm run build -w packages/ui && npm run build -w apps/admin
+    buildCommand: npm ci --no-audit --no-fund && npm run build -w apps/admin
     staticPublishPath: apps/admin/dist
     autoDeployTrigger: checksPass   # deploy only after GitHub CI passes
     routes:

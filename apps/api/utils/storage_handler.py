@@ -65,22 +65,34 @@ def _is_production() -> bool:
     return flask_env == 'production'
 
 
+def _database_is_supabase() -> bool:
+    """True when DATABASE_URL points at a Supabase-hosted database."""
+    from urllib.parse import urlparse
+
+    url = current_app.config.get('SQLALCHEMY_DATABASE_URI') or os.getenv('DATABASE_URL') or ''
+    host = (urlparse(str(url)).hostname or '').lower()
+    return host.endswith('.supabase.co') or host.endswith('.supabase.com')
+
+
 def _use_supabase_storage() -> bool:
     """
-    Determine whether to use Supabase Storage.
-    
-    Returns True if:
-    - Running in production mode, OR
-    - Supabase is configured AND FORCE_SUPABASE_STORAGE env is set
+    Decide where uploads go. Files must live wherever the database's other
+    readers can fetch them, otherwise a record points at a file only one
+    computer has (the "only the uploader sees the photo" bug).
+
+    - production: Supabase Storage
+    - FORCE_SUPABASE_STORAGE=true: Supabase Storage (when configured)
+    - development against a Supabase database (shared with the live site):
+      Supabase Storage
+    - development against the local Docker database: the local uploads folder
     """
     if _is_production():
         return True
-    
-    # In development, use Supabase if explicitly configured and forced
+
     if os.getenv('FORCE_SUPABASE_STORAGE', '').lower() == 'true':
         return _is_supabase_configured()
-    
-    return False
+
+    return _database_is_supabase() and _is_supabase_configured()
 
 
 def save_file(
