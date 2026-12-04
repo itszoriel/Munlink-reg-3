@@ -120,7 +120,7 @@ Start with [env.example.txt](env.example.txt). Common integration groups are:
 
 - Database and auth: `DATABASE_URL`, `SECRET_KEY`, `JWT_SECRET_KEY`, `ADMIN_SECRET_KEY`
 - URLs and CORS: `WEB_URL`, `ADMIN_URL`, `BASE_URL`, `QR_BASE_URL`, `CORS_ALLOWED_ORIGINS`
-- Email: `SENDGRID_API_KEY`, `FROM_EMAIL`, or `SMTP_*`
+- Email: `BREVO_API_KEY`, `FROM_EMAIL`, `FROM_NAME` (Brevo API; leave the key empty locally to print emails in the API terminal)
 - SMS: `SMS_PROVIDER`, `SMS_MAINTENANCE_MODE`, `PHILSMS_API_KEY`, `PHILSMS_SENDER_ID`, `PHILSMS_BASE_URL`
 - Storage: `SUPABASE_URL`, `SUPABASE_KEY`, `SUPABASE_SERVICE_KEY`
 - Payments: `MANUAL_QR_*` (QR Ph image, account name and number shown to residents)

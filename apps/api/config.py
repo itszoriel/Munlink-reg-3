@@ -297,16 +297,12 @@ class Config:
         if domain.strip()
     ]
 
-    # Email Configuration
-    # SendGrid API (for production on Render where SMTP is blocked)
-    SENDGRID_API_KEY = os.getenv('SENDGRID_API_KEY', '')
-    # SMTP (for development with Gmail)
-    SMTP_SERVER = os.getenv('SMTP_SERVER', '')
-    SMTP_PORT = int(os.getenv('SMTP_PORT', 587))
-    SMTP_USERNAME = os.getenv('SMTP_USERNAME', '')
-    SMTP_PASSWORD = os.getenv('SMTP_PASSWORD', '')
-    # Sender email address (used by both SendGrid and SMTP)
-    FROM_EMAIL = os.getenv('FROM_EMAIL', '')
+    # Email: Brevo transactional API over HTTPS (Render's free plan blocks SMTP).
+    # Without a key, debug/testing log emails instead of sending them.
+    BREVO_API_KEY = os.getenv('BREVO_API_KEY', '').strip()
+    # Sender address; it must be a verified sender in Brevo.
+    FROM_EMAIL = os.getenv('FROM_EMAIL', '').strip()
+    FROM_NAME = os.getenv('FROM_NAME', 'MunLink Zambales').strip()
 
     # Password Reset
     PASSWORD_RESET_TOKEN_TTL_MINUTES = int(os.getenv('PASSWORD_RESET_TOKEN_TTL_MINUTES', 30))

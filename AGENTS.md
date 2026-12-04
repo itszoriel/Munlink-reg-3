@@ -115,7 +115,7 @@ This is the handoff guide for AI agents working in this repo. It reflects the cu
 - Manual payment proofs use private storage/bucket configuration.
 
 ## Notifications
-- Email: SendGrid or SMTP (`apps/api/utils/email_sender.py`).
+- Email: Brevo transactional API over HTTPS (`apps/api/utils/email_sender.py`); without `BREVO_API_KEY`, debug and tests log emails instead of sending.
 - SMS: PhilSMS integration (`apps/api/utils/sms_provider.py`).
 - Outbox queue worker: `apps/api/scripts/notification_worker.py`.
 
@@ -127,7 +127,7 @@ This is the handoff guide for AI agents working in this repo. It reflects the cu
   - `JWT_SECRET_KEY`
   - `ADMIN_SECRET_KEY`
 - Common optional integrations:
-  - `SENDGRID_API_KEY`, `FROM_EMAIL`, `SMTP_*`
+  - `BREVO_API_KEY`, `FROM_EMAIL`, `FROM_NAME`
   - `PHILSMS_*`, `SMS_PROVIDER`
   - `SUPABASE_URL`, `SUPABASE_KEY`, `SUPABASE_SERVICE_KEY`
   - `MANUAL_QR_*`
