@@ -19,12 +19,15 @@ Do not expose other Region 3 provinces or Olongapo through API responses, select
 - Municipal and barangay staff can work within their assigned jurisdiction, process service requests, review residents and applications, publish scoped announcements, and audit sensitive actions.
 - Provincial admins can publish province-wide communications.
 - Superadmins manage admin accounts through email 2FA and review platform audit logs.
-- Document requests support free, office-payment, manual QR, and Stripe-backed flows where configured.
+- Document fees are paid at the municipal treasurer, or online by QR Ph scan-to-pay (GCash, Maya or any bank app) into the treasurer's account, confirmed by staff. There are no card payments.
+- The marketplace lets verified residents sell, lend or give away items to their own town. Several residents may ask for one item; the owner proposes a meet-up and the first resident to confirm gets it. Lending records a due date. Listings show only the seller's first name and barangay.
+- Every upload (marketplace, announcements, programs, receipts, concerns) uses one picker: tap or drag, paste, reorder, remove; photos are shrunk on the device first.
+- Lists show skeletons while loading and refresh quietly when the tab regains focus (admin work queues also every minute).
 - A public Citizen's Charter (home page and `/services`) lists every document each municipality and barangay issues online, with its fee, processing time, requirements and release method. No login is needed to browse it.
 - Fees start as **provisional** (`document_types.fee_confirmed = false`) and are shown to residents with that label and a note that the issuing office confirms the final amount. Municipal and barangay admins confirm their own office's fees on the admin **Fees** page; every change is audited.
 - The resident site has an English / Filipino switch (saved per device). Translations are written in place as `t('English', 'Filipino')` pairs and still need a native-speaker review.
 - Registration is a four-step flow (account, address, valid ID, review) that records the ID type, accepts camera capture, shrinks photos on the device before upload, and saves a draft on the device.
-- Pickup requests end in a claim stub with a QR code and a four-stage timeline (Received, Being processed, Ready, Released). Admins can search requests, mark several ready at once and print claim slips.
+- Pickup requests end in a claim stub with a QR code and a timeline (Received, Being processed, Ready for pickup, Claimed). Digital copies show Received, Being processed, Released, and can be downloaded from the moment they are released. Admins can search requests, mark several ready at once and print claim slips.
 
 ## Repository layout
 
@@ -43,60 +46,59 @@ docs/        Maintained technical documentation
 
 ## Requirements
 
-- Node.js 20
-- npm 9 or newer
-- Python 3.12 recommended
-- PostgreSQL 15+ for normal development and production
+- Node.js 20 and npm 9 or newer
+- Python 3.12 or newer
+- Docker Desktop (runs the local PostgreSQL 17 database)
 
-SQLite is only a limited fallback for health-oriented startup paths. Use PostgreSQL for feature work and migration verification.
+Local development uses its own database in Docker. Production uses Supabase. Never point local development at the production database: records created locally would point at files and test data the live site cannot see.
 
-## Local setup
+## Local setup (once)
 
 From the repository root:
 
 ```powershell
 npm install
 Copy-Item env.example.txt .env
+docker compose up -d
+```
 
+Then fill in `SECRET_KEY`, `JWT_SECRET_KEY` and `ADMIN_SECRET_KEY` in `.env`. `DATABASE_URL` already points at the Docker database. Never commit `.env` or real provider credentials.
+
+```powershell
 cd apps/api
 python -m venv venv
 .\venv\Scripts\Activate.ps1
 pip install -r requirements-dev.txt
-flask db upgrade
-python scripts/seed_data.py
+```
 
-cd ../..
+## Running the project
+
+Two terminals:
+
+```powershell
+cd apps/api; python app.py
+```
+
+```powershell
 npm run dev
 ```
 
-Configure at least `DATABASE_URL`, `SECRET_KEY`, `JWT_SECRET_KEY`, and `ADMIN_SECRET_KEY` in `.env`. Never commit `.env` or real provider credentials.
+The API runs on http://localhost:5000, the resident site on http://localhost:3000 and the admin site on http://localhost:3001. The Docker database starts with Docker Desktop.
 
-To create the first superadmin after the database is ready:
-
-```powershell
-python apps/api/scripts/create_superadmin.py
-```
+The first `python app.py` against an empty local database creates the tables, applies migrations, loads every Zambales location with the same IDs as production, seeds document types, and creates test accounts (`superadmin@munlink.test`, `province@munlink.test`, `masinloc.admin@munlink.test`, `barangay.admin@munlink.test`, `juan@munlink.test`, `maria@munlink.test`) with the password in `DEV_ACCOUNT_PASSWORD`. This only ever happens for a database on your own computer.
 
 ## Commands
 
 | Command | Purpose |
 | --- | --- |
-| `npm run dev` | Start workspace development servers through Turborepo |
-| `npm run build` | Build all workspaces |
-| `npm run lint` | Lint all workspaces |
-| `npm run test` | Run the workspace test suites |
-| `npm run clean` | Remove workspace build outputs |
-| `npm run setup` | Install root, API, web, and admin dependencies |
-| `.\scripts\start_project.ps1` | Start the local project with Windows helpers |
-| `.\scripts\check_status.ps1` | Check local service status |
+| `cd apps/api; python app.py` | Start the API (and prepare the local database on first run) |
+| `npm run dev` | Start the resident and admin sites |
+| `npm run build` | Build the web and admin sites |
+| `npm run lint` | Lint the web and admin sites |
+| `npm run test` | Run the API tests and lint |
+| `docker compose up -d` | Start the local database (once; it then starts with Docker Desktop) |
 
-Backend migrations and tests can also be run directly:
-
-```powershell
-cd apps/api
-flask db upgrade
-pytest
-```
+Backend tests can also be run directly with `pytest` from `apps/api`.
 
 ## Branch workflow
 
@@ -120,7 +122,7 @@ Start with [env.example.txt](env.example.txt). Common integration groups are:
 - Email: `SENDGRID_API_KEY`, `FROM_EMAIL`, or `SMTP_*`
 - SMS: `SMS_PROVIDER`, `SMS_MAINTENANCE_MODE`, `PHILSMS_API_KEY`, `PHILSMS_SENDER_ID`, `PHILSMS_BASE_URL`
 - Storage: `SUPABASE_URL`, `SUPABASE_KEY`, `SUPABASE_SERVICE_KEY`
-- Payments: `STRIPE_*`, `MANUAL_QR_*`
+- Payments: `MANUAL_QR_*` (QR Ph image, account name and number shown to residents)
 
 Frontend `VITE_*` values are normally embedded at build time. The admin container also supports runtime `VITE_PUBLIC_SITE_URL` injection through `/env-config.js`.
 
@@ -150,5 +152,6 @@ The blueprint uses free plans. Supabase `pg_cron` jobs keep the API and database
 - Sensitive ID and selfie access requires permission checks, watermarking, and audit logs.
 - Upload endpoints validate scope and support multipart input where files are accepted.
 - Real credentials belong only in environment variables or provider dashboards.
+- The Supabase Data API (REST and GraphQL) is closed to the `anon` and `authenticated` roles: no table privileges and no row-level policies. The API connects to Postgres directly. See [Security](docs/SECURITY.md#database).
 
 If a credential has ever been committed, removing the file is not enough: revoke or rotate the credential and rewrite or purge the affected Git history.

@@ -26,7 +26,7 @@ class User(db.Model):
     
     # Location (required for residents)
     municipality_id = db.Column(db.Integer, db.ForeignKey('municipalities.id'), nullable=True)
-    barangay_id = db.Column(db.Integer, db.ForeignKey('barangays.id'), nullable=True)
+    barangay_id = db.Column(db.Integer, db.ForeignKey('barangays.id'), nullable=True, index=True)
     
     # Contact
     phone_number = db.Column(db.String(15), nullable=True)
@@ -55,8 +55,8 @@ class User(db.Model):
     valid_id_type = db.Column(db.String(40), nullable=True)
     
     # Admin-specific fields
-    admin_municipality_id = db.Column(db.Integer, db.ForeignKey('municipalities.id'), nullable=True)
-    admin_barangay_id = db.Column(db.Integer, db.ForeignKey('barangays.id'), nullable=True)
+    admin_municipality_id = db.Column(db.Integer, db.ForeignKey('municipalities.id'), nullable=True, index=True)
+    admin_barangay_id = db.Column(db.Integer, db.ForeignKey('barangays.id'), nullable=True, index=True)
 
     # Permissions (JSON array of permission strings)
     permissions = db.Column(db.JSON, nullable=True, default=list)

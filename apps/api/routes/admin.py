@@ -906,15 +906,17 @@ def get_verified_users():
             return municipality_id
         
         page = request.args.get('page', 1, type=int)
-        per_page = request.args.get('per_page', 20, type=int)
-        
+        per_page = min(max(request.args.get('per_page', 20, type=int), 1), 500)
+        # ?status=suspended lists suspended or rejected accounts instead.
+        suspended = (request.args.get('status') or '').lower() == 'suspended'
+
         ctx = _get_staff_context()
+        account_filter = (User.is_active == False,) if suspended else (User.admin_verified == True, User.is_active == True)  # noqa: E712
         verified_users = User.query.filter(
             and_(
                 *resident_scope_conditions(ctx),
                 User.role == 'resident',
-                User.admin_verified == True,
-                User.is_active == True
+                *account_filter,
             )
         ).order_by(User.created_at.desc()).paginate(
             page=page, per_page=per_page, error_out=False
@@ -1311,7 +1313,7 @@ def get_pending_marketplace_items():
             
             items_data = []
             for item in pending_items:
-                item_data = item.to_dict(include_user=True)
+                item_data = item.to_dict(include_user=True, include_seller_email=True)
                 items_data.append(item_data)
             
             return jsonify({
@@ -1791,7 +1793,7 @@ def upload_announcement_image(announcement_id):
         file = request.files['file']
 
         # Enforce max 5 images
-        images = announcement.images or []
+        images = list(announcement.images or [])  # copy: in-place edits of a JSON column are not saved
         if len(images) >= 5:
             return jsonify({'error': 'Maximum images reached (5)'}), 400
 
@@ -1842,7 +1844,7 @@ def upload_announcement_images(announcement_id):
             municipality = db.session.get(Municipality, announcement.municipality_id)
             municipality_slug = municipality.slug if municipality else 'zambales'
 
-        images = announcement.images or []
+        images = list(announcement.images or [])  # copy: in-place edits of a JSON column are not saved
         saved_paths = []
 
         # Accept multiple 'file' fields; each key may be single or list
@@ -2331,6 +2333,8 @@ def admin_update_transfer(transfer_id: int):
 
         now = utc_now()
         prev_status = (t.status or 'pending').lower()
+        if new_status in ('approved', 'rejected') and prev_status != 'pending':
+            return jsonify({'error': f'This transfer is already {prev_status}'}), 400
         if new_status == 'approved':
             if t.from_municipality_id != municipality_id:
                 return jsonify({'error': 'Only current municipality can approve'}), 403
@@ -2349,6 +2353,8 @@ def admin_update_transfer(transfer_id: int):
             user = db.session.get(User, t.user_id)
             if not user:
                 return jsonify({'error': 'User not found'}), 404
+            if user.municipality_id != t.from_municipality_id:
+                return jsonify({'error': 'The resident no longer lives in the municipality that approved this transfer'}), 409
             user.municipality_id = t.to_municipality_id
             user.barangay_id = t.to_barangay_id  # Set to requested barangay if provided
             user.admin_verified = False

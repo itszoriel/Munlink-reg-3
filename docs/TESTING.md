@@ -28,7 +28,7 @@ npm run test:api
 
 `.github/workflows/secret-scan.yml` runs gitleaks. Render deploys only after these checks pass.
 
-Use the existing commands from `package.json` and `scripts/`; do not invent alternate project runners.
+Use the existing commands from `package.json`; do not invent alternate project runners. For manual checks, run the stack locally (`cd apps/api; python app.py` and `npm run dev`) against the Docker database and log in with the `*@munlink.test` accounts.
 
 ## High-risk regression areas
 

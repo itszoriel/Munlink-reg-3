@@ -33,7 +33,7 @@ export default defineConfig({
       output: {
         manualChunks: {
           react: ['react', 'react-dom', 'react-router-dom'],
-          vendor: ['axios', 'zustand', '@tanstack/react-query'],
+          vendor: ['axios', 'zustand'],
         },
       },
     },

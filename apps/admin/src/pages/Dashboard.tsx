@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { Button, getBestRegion3Seal } from '@munlink/ui'
+import { Button, getBestRegion3Seal, SkeletonList } from '@munlink/ui'
 import { AlertTriangle, Megaphone, QrCode, ShoppingBag, Users } from 'lucide-react'
 import { adminApi, userApi, issueApi, marketplaceApi, announcementApi, documentsAdminApi } from '../lib/api'
 import UserVerificationList from '../components/UserVerificationList'
@@ -26,13 +26,13 @@ export default function Dashboard() {
   const { data: dashData, loading: dashLoading, refetch: refetchDash } = useCachedFetch(
     CACHE_KEYS.DASHBOARD,
     () => adminApi.getReports(),
-    { staleTime: 2 * 60 * 1000, enabled: isAuthBootstrapped }
+    { staleTime: 60 * 1000, enabled: isAuthBootstrapped, refreshInterval: 60 * 1000 }
   )
 
   const { data: queueData, loading: queueLoading, refetch: refetchQueue } = useCachedFetch(
     'admin_documents_queue',
     () => documentsAdminApi.getQueue(),
-    { staleTime: 60 * 1000, enabled: isAuthBootstrapped }
+    { staleTime: 60 * 1000, enabled: isAuthBootstrapped, refreshInterval: 60 * 1000 }
   )
 
   const { data: feeData } = useCachedFetch(
@@ -176,7 +176,7 @@ export default function Dashboard() {
 
         <SectionFrame title="Recent activity" actions={<Button variant="secondary" size="sm" onClick={() => navigate('/announcements')} leadingIcon={<Megaphone className="h-4 w-4" aria-hidden="true" />}>Post</Button>}>
           {recentActivity.length === 0 ? (
-            <p className="text-sm text-slate-600">{activityLoading ? 'Loading…' : 'No recent activity.'}</p>
+            activityLoading ? <SkeletonList rows={3} avatar={false} className="border-0" label="Loading activity" /> : <p className="text-sm text-slate-600">No recent activity.</p>
           ) : (
             <ul className="divide-y divide-slate-100">
               {recentActivity.map((entry, index) => (

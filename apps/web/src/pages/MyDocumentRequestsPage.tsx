@@ -109,7 +109,7 @@ export default function MyDocumentRequestsPage() {
                   <h2 className="truncate text-base font-semibold text-slate-900">{r.document_type?.name || t('Document', 'Dokumento')}</h2>
                   <p className="text-xs tabular-nums text-slate-600">{r.request_number}</p>
                   <div className="mt-2">
-                    <StatusBadge status={r.status}>{statusLabel(r.status, lang)}</StatusBadge>
+                    <StatusBadge status={r.status}>{statusLabel(r.status, lang, digital)}</StatusBadge>
                   </div>
                 </div>
                 <RequestTimeline

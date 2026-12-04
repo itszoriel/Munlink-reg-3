@@ -6,6 +6,7 @@ This module provides:
 - Security helpers
 """
 import logging
+import sys
 from typing import Optional, Dict, Any, Set
 from flask import jsonify, current_app
 
@@ -131,6 +132,29 @@ MIME_TYPE_MAP: Dict[str, Set[str]] = {
     'docx': {'application/vnd.openxmlformats-officedocument.wordprocessingml.document'},
 }
 
+def _sniff_mime(header: bytes) -> Optional[str]:
+    """Identify the accepted upload types from their first bytes, or None."""
+    if not header:
+        return None
+    if header.startswith(b'\xff\xd8\xff'):
+        return 'image/jpeg'
+    if header.startswith(b'\x89PNG\r\n\x1a\n'):
+        return 'image/png'
+    if header[:6] in (b'GIF87a', b'GIF89a'):
+        return 'image/gif'
+    if header[:4] == b'RIFF' and header[8:12] == b'WEBP':
+        return 'image/webp'
+    if header[4:8] == b'ftyp' and header[8:12] in (b'heic', b'heix', b'hevc', b'hevx', b'mif1', b'msf1', b'heim', b'heis'):
+        return 'image/heic'
+    if header.startswith(b'%PDF-'):
+        return 'application/pdf'
+    if header.startswith(b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1'):
+        return 'application/msword'
+    if header.startswith(b'PK\x03\x04') and b'word/' in header:
+        return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    return None
+
+
 # All allowed image MIME types
 ALLOWED_IMAGE_MIMES = {
     'image/jpeg',
@@ -194,18 +218,21 @@ def validate_file_mime_type(
         if normalized_ext.startswith('.'):
             normalized_ext = normalized_ext[1:]
 
-    # Try to use python-magic for accurate detection
+    # Read the file signature. The built-in sniffer covers every type MunLink
+    # accepts; libmagic is a second opinion on Linux only, because loading its
+    # database on Windows can hang the whole request.
     fallback_from_extension = False
     try:
-        import magic
-
-        # Read first 2048 bytes for MIME detection
         file.seek(0)
         header = file.read(2048)
         file.seek(0)
 
-        # Detect MIME type
-        detected_mime = magic.from_buffer(header, mime=True)
+        detected_mime = _sniff_mime(header)
+        if detected_mime is None:
+            if sys.platform == 'win32':
+                raise ImportError('libmagic is not used on Windows')
+            import magic
+            detected_mime = magic.from_buffer(header, mime=True)
 
     except ImportError:
         # python-magic not available, fall back to extension-based validation

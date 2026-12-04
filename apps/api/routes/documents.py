@@ -33,12 +33,6 @@ from apps.api.utils.zambales_scope import (
     is_valid_zambales_municipality,
 )
 from apps.api.utils.fee_calculator import calculate_document_fee, get_fee_preview, are_requirements_submitted
-from apps.api.utils.stripe_payment import (
-    create_payment_intent,
-    confirm_payment_for_request,
-    get_payment_config,
-    is_stripe_configured,
-)
 from apps.api.utils.manual_payment import (
     generate_payment_id,
     hash_payment_id,
@@ -331,13 +325,10 @@ def create_document_request():
         payment_method = None
         manual_payment_status = None
         if requested_method == 'digital' and float(final_fee or 0) > 0:
-            if is_stripe_configured():
-                payment_method = 'stripe'
-            else:
-                _qr = _resolve_manual_qr_path()
-                if _qr and os.path.exists(_qr):
-                    payment_method = 'manual_qr'
-                    manual_payment_status = 'not_started'
+            _qr = _resolve_manual_qr_path()
+            if _qr and os.path.exists(_qr):
+                payment_method = 'manual_qr'
+                manual_payment_status = 'not_started'
 
         req = DocumentRequest(
             request_number=_generate_request_number(user_id),
@@ -735,12 +726,14 @@ def get_document_type(type_id: int):
 @documents_bp.route('/payment-config', methods=['GET'])
 @jwt_required()
 def get_payment_configuration():
-    """Get payment configuration for frontend (authenticated)."""
-    stripe_cfg = get_payment_config()
+    """Get payment configuration for frontend (authenticated).
+
+    Online payment is QR Ph scan-to-pay into the treasurer's account, confirmed
+    by staff; everything else is paid at the office.
+    """
     manual_qr_path = _resolve_manual_qr_path()
     manual_available = bool(manual_qr_path) and os.path.exists(manual_qr_path)
     return jsonify({
-        'stripe': stripe_cfg,
         'manual_qr': {
             'available': manual_available,
             'qr_image_url': '/api/documents/manual-qr-image' if manual_available else None,
@@ -765,7 +758,7 @@ def get_manual_qr_image():
 @documents_bp.route('/requests/<int:request_id>/payment-method', methods=['POST'])
 @jwt_required()
 def set_payment_method(request_id: int):
-    """Set the payment method for an eligible request."""
+    """Choose QR Ph (manual_qr) as the online payment method for a request."""
     try:
         user_id = get_jwt_identity()
         r = db.session.get(DocumentRequest, request_id)
@@ -774,16 +767,12 @@ def set_payment_method(request_id: int):
 
         data = request.get_json(silent=True) or {}
         method = (data.get('payment_method') or '').lower()
-        if method not in {'stripe', 'manual_qr'}:
+        if method != 'manual_qr':
             return jsonify({'error': 'Invalid payment_method'}), 400
 
-        if method == 'stripe' and not is_stripe_configured():
-            return jsonify({'error': 'Stripe is unavailable right now'}), 400
-
-        if method == 'manual_qr':
-            qr_path = _resolve_manual_qr_path()
-            if not qr_path or not os.path.exists(qr_path):
-                return jsonify({'error': 'Manual QR payment is unavailable right now'}), 400
+        qr_path = _resolve_manual_qr_path()
+        if not qr_path or not os.path.exists(qr_path):
+            return jsonify({'error': 'QR payment is unavailable right now'}), 400
 
         # Eligible only for digital paid requests not yet paid/waived
         if (r.delivery_method or '').lower() != 'digital':
@@ -793,26 +782,9 @@ def set_payment_method(request_id: int):
         if (r.payment_status or '') in ('paid', 'waived'):
             return jsonify({'error': 'Payment is already settled'}), 400
 
-        # Prevent switching away from manual if already submitted
-        if (r.payment_method or '') == 'manual_qr' and method == 'stripe':
-            if (r.manual_payment_status or '') == 'submitted':
-                return jsonify({'error': 'Manual payment already submitted. Please wait for review.'}), 400
-
-        r.payment_method = method
-
-        if method == 'manual_qr':
-            if not r.manual_payment_status or r.manual_payment_status == 'rejected':
-                r.manual_payment_status = 'not_started'
-        else:
-            # Switching to Stripe clears manual in-progress data
-            if r.manual_payment_status not in (None, 'not_started'):
-                r.manual_payment_status = 'not_started'
-            r.manual_payment_proof_path = None
-            r.manual_payment_id_hash = None
-            r.manual_payment_id_last4 = None
-            r.manual_payment_id_sent_at = None
-            r.manual_payment_submitted_at = None
-            r.manual_review_notes = None
+        r.payment_method = 'manual_qr'
+        if not r.manual_payment_status or r.manual_payment_status == 'rejected':
+            r.manual_payment_status = 'not_started'
 
         r.updated_at = utc_now()
         db.session.commit()
@@ -821,150 +793,6 @@ def set_payment_method(request_id: int):
     except Exception as e:
         db.session.rollback()
         return jsonify({'error': 'Failed to update payment method', 'details': str(e)}), 500
-
-
-@documents_bp.route('/requests/<int:request_id>/payment-intent', methods=['POST'])
-@jwt_required()
-def create_payment_intent_endpoint(request_id: int):
-    """Create a Stripe PaymentIntent for a document request.
-
-    Only allowed for digital delivery requests with pending payment.
-    """
-    try:
-        user_id = get_jwt_identity()
-        r = db.session.get(DocumentRequest, request_id)
-
-        if not r or r.user_id != int(user_id):
-            return jsonify({'error': 'Request not found'}), 404
-
-        # Verify this is a digital request with pending payment
-        if (r.delivery_method or '').lower() != 'digital':
-            return jsonify({'error': 'Payment is only required for digital delivery'}), 400
-
-        if r.payment_status == 'paid':
-            return jsonify({'error': 'Request is already paid'}), 400
-
-        if r.payment_method and r.payment_method != 'stripe':
-            return jsonify({'error': 'Payment method is set to manual QR'}), 400
-
-        if r.payment_status == 'waived':
-            return jsonify({'error': 'No payment required for this request'}), 400
-
-        if not r.final_fee or float(r.final_fee) <= 0:
-            return jsonify({'error': 'No fee to pay for this request'}), 400
-
-        # Ensure payment method is Stripe
-        if r.payment_method and r.payment_method != 'stripe':
-            return jsonify({'error': 'Payment method is set to manual QR'}), 400
-        if not r.payment_method:
-            r.payment_method = 'stripe'
-            db.session.commit()
-
-        # Stripe availability check
-        if not is_stripe_configured():
-            return jsonify({
-                'error': 'stripe_unavailable',
-                'stripe_status': 'maintenance',
-                'fallback': 'manual_qr',
-                'message': 'Card payments are temporarily unavailable. Please try again later or choose Manual QR.'
-            }), 503
-
-        # Allow payment only after admin approval
-        allowed_statuses = {'approved', 'processing', 'ready', 'completed'}
-        if (r.status or '').lower() not in allowed_statuses:
-            return jsonify({'error': 'Payment is available after admin approval'}), 400
-
-        # Get user email
-        user = db.session.get(User, user_id)
-        if not user:
-            return jsonify({'error': 'User not found'}), 404
-
-        # Get document type name
-        doc_type_name = 'Document'
-        if r.document_type:
-            doc_type_name = r.document_type.name
-
-        # Create PaymentIntent
-        result = create_payment_intent(
-            amount_pesos=float(r.final_fee),
-            document_request_id=r.id,
-            user_email=user.email,
-            document_type_name=doc_type_name,
-            request_number=r.request_number
-        )
-
-        if not result.get('success'):
-            return jsonify({
-                'error': 'stripe_unavailable',
-                'stripe_status': 'maintenance',
-                'fallback': 'manual_qr',
-                'message': result.get('error', 'Card payments are temporarily unavailable.')
-            }), 503
-
-        return jsonify(result), 200
-
-    except Exception as e:
-        return jsonify({'error': 'Failed to create payment', 'details': str(e)}), 500
-
-
-@documents_bp.route('/requests/<int:request_id>/confirm-payment', methods=['POST'])
-@jwt_required()
-def confirm_payment_endpoint(request_id: int):
-    """Confirm payment for a document request after Stripe payment.
-
-    Body: { "payment_intent_id": "pi_xxx" }
-    """
-    try:
-        user_id = get_jwt_identity()
-        r = db.session.get(DocumentRequest, request_id)
-
-        if not r or r.user_id != int(user_id):
-            return jsonify({'error': 'Request not found'}), 404
-
-        if (r.delivery_method or '').lower() != 'digital':
-            return jsonify({'error': 'Payment is only required for digital delivery'}), 400
-
-        if r.payment_status == 'paid':
-            return jsonify({
-                'message': 'Payment already confirmed',
-                'request': r.to_dict(),
-                'receipt_url': None
-            }), 200
-
-        if r.payment_status == 'waived':
-            return jsonify({'error': 'No payment required for this request'}), 400
-
-        if not r.final_fee or float(r.final_fee) <= 0:
-            return jsonify({'error': 'No fee to pay for this request'}), 400
-
-        if r.payment_method and r.payment_method != 'stripe':
-            return jsonify({'error': 'Payment method is set to manual QR'}), 400
-
-        allowed_statuses = {'approved', 'processing', 'ready', 'completed'}
-        if (r.status or '').lower() not in allowed_statuses:
-            return jsonify({'error': 'Payment is available after admin approval'}), 400
-
-        data = request.get_json(silent=True) or {}
-        payment_intent_id = str(data.get('payment_intent_id') or '').strip()
-
-        if not payment_intent_id:
-            return jsonify({'error': 'payment_intent_id is required'}), 400
-
-        # Confirm payment
-        result = confirm_payment_for_request(r, payment_intent_id)
-
-        if not result.get('success'):
-            return jsonify({'error': result.get('error', 'Payment confirmation failed')}), 400
-
-        return jsonify({
-            'message': 'Payment confirmed successfully',
-            'request': r.to_dict(),
-            'receipt_url': result.get('receipt_url')
-        }), 200
-
-    except Exception as e:
-        db.session.rollback()
-        return jsonify({'error': 'Failed to confirm payment', 'details': str(e)}), 500
 
 
 @documents_bp.route('/requests/<int:request_id>/manual-payment/proof', methods=['POST'])
@@ -989,8 +817,7 @@ def upload_manual_payment_proof(request_id: int):
         if (r.status or '').lower() not in allowed_statuses:
             return jsonify({'error': 'Payment is available after admin approval'}), 400
 
-        if (r.payment_method or '') not in ('manual_qr', ''):
-            return jsonify({'error': 'Payment method is set to Stripe'}), 400
+        # Requests created while card payments existed switch to QR Ph here.
         r.payment_method = 'manual_qr'
 
         if (r.manual_payment_status or '') == 'submitted':

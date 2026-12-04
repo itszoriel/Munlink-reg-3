@@ -1,249 +1,229 @@
+import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import {
-  Bell,
-  BookOpen,
-  FileText,
-  LayoutDashboard,
-  MapPin,
-  Package,
-  ShieldCheck,
-  ShoppingBag,
-  TriangleAlert,
-  User,
-} from 'lucide-react'
-import { useAppStore } from '@/lib/store'
-import { getMunicipalityVisual } from '@/lib/municipalityVisuals'
+import { Search } from 'lucide-react'
+import { useLang } from '@/lib/i18n'
 
-type GuideSection = {
-  title: string
-  description: string
-  icon: typeof LayoutDashboard
-  steps: string[]
-  href: string
-  hrefLabel: string
+/**
+ * Resident help: task-based answers written in plain language, searchable,
+ * in English and Filipino. Each topic is one question a resident actually
+ * asks, the steps in order, and a link to the page that does it.
+ */
+type Topic = {
+  id: string
+  question: [string, string]
+  steps: [string, string][]
+  notes?: [string, string][]
+  link?: { to: string; label: [string, string] }
 }
 
-const residentGuideSections: GuideSection[] = [
+const TOPICS: Topic[] = [
   {
-    title: 'Start at your dashboard',
-    description: 'Your dashboard is your home screen for requests, marketplace activity, and applications.',
-    icon: LayoutDashboard,
+    id: 'verify',
+    question: ['How do I get a verified account?', 'Paano magkaroon ng beripikadong account?'],
     steps: [
-      'Check your municipality badge and recent counts right after login.',
-      'Use the quick guide if you are new to the platform.',
-      'Open your recent requests and activity cards for the items you need to follow up on first.',
+      ['Register with your email, then open the link in the email we send you.', 'Mag-register gamit ang email, at buksan ang link na ipapadala namin.'],
+      ['Choose your municipality and barangay. They must be where you actually live.', 'Piliin ang iyong bayan at barangay. Dapat ito ang tunay mong tinitirhan.'],
+      ['Take a photo of the front and back of one valid ID, and a selfie holding it.', 'Kunan ng larawan ang harap at likod ng isang valid ID, at selfie na hawak ito.'],
+      ['Wait for the municipal office to check your ID. You get an email when it is done.', 'Hintayin na suriin ng munisipyo ang iyong ID. Makakatanggap ka ng email kapag tapos na.'],
     ],
-    href: '/dashboard',
-    hrefLabel: 'Open dashboard',
+    notes: [
+      ['Only staff of your own municipality can see your ID, and every view is recorded.', 'Ang staff lang ng iyong bayan ang makakakita ng ID mo, at nakatala ang bawat pagtingin.'],
+      ['You can read announcements and the list of services without an account.', 'Puwede mong basahin ang mga anunsyo at listahan ng serbisyo kahit walang account.'],
+    ],
+    link: { to: '/register', label: ['Create an account', 'Gumawa ng account'] },
   },
   {
-    title: 'Read announcements and updates',
-    description: 'Stay updated on province, municipality, and barangay announcements.',
-    icon: Bell,
+    id: 'documents',
+    question: ['How do I request a document, like a barangay clearance?', 'Paano humiling ng dokumento, gaya ng barangay clearance?'],
     steps: [
-      'Open Updates to read the latest announcements.',
-      'If you want to explore another valid Zambales area, use the municipality and barangay filters in the header.',
-      'Open an announcement card to read the full details and images.',
+      ['Open Documents and pick the document and the office that issues it.', 'Buksan ang Documents at piliin ang dokumento at ang opisinang naglalabas nito.'],
+      ['Read what to bring and the fee. A fee marked provisional is confirmed by the office.', 'Basahin ang dadalhin at ang bayad. Kinukumpirma ng opisina ang bayad na may markang provisional.'],
+      ['Choose pickup at the office or a digital copy, fill in the purpose, and send.', 'Piliin kung kukunin sa opisina o digital na kopya, ilagay ang layunin, at ipadala.'],
+      ['Follow its progress. Pickup: Received, Being processed, Ready for pickup, Claimed. Digital copy: Received, Being processed, Released, and you can download it from then on.', 'Sundan ang takbo nito. Kukunin: Natanggap, Pinoproseso, Handa nang kunin, Nakuha na. Digital: Natanggap, Pinoproseso, Nailabas na, at puwede mo na itong i-download.'],
+      ['For pickup, show the claim stub QR code at the office.', 'Kung kukunin, ipakita ang QR code ng claim stub sa opisina.'],
     ],
-    href: '/announcements',
-    hrefLabel: 'Open updates',
+    link: { to: '/documents', label: ['Request a document', 'Humiling ng dokumento'] },
   },
   {
-    title: 'Request and track documents',
-    description: 'Choose a document type, fill in the request details, upload requirements, and track progress.',
-    icon: FileText,
+    id: 'pay',
+    question: ['How do I pay a fee?', 'Paano magbayad?'],
     steps: [
-      'Open Documents and choose the document type you need.',
-      'Review the fee preview, pickup or digital options, and upload any required files.',
-      'Track submitted requests from your request history and open the request details page for updates or claim information.',
+      ['Pay at the municipal treasurer when you claim the document, or', 'Magbayad sa municipal treasurer pagkuha ng dokumento, o'],
+      ['for digital copies, scan the QR Ph code on your request with GCash, Maya or any bank app.', 'para sa digital na kopya, i-scan ang QR Ph code sa iyong hiling gamit ang GCash, Maya o bank app.'],
+      ['Upload a screenshot of the payment receipt on the same page.', 'I-upload ang screenshot ng resibo sa parehong pahina.'],
+      ['Enter the Payment ID we email you. The treasurer then confirms the payment.', 'Ilagay ang Payment ID na ipapadala namin sa email. Kukumpirmahin ito ng treasurer.'],
     ],
-    href: '/documents',
-    hrefLabel: 'Open documents',
+    notes: [['MunLink never asks for your card number or bank password.', 'Hindi kailanman hihingin ng MunLink ang numero ng card o password ng bangko mo.']],
   },
   {
-    title: 'Use the marketplace',
-    description: 'Browse listings, create your own post, and manage transactions from your account.',
-    icon: ShoppingBag,
+    id: 'programs',
+    question: ['How do I apply for assistance, like educational aid?', 'Paano mag-apply ng tulong, gaya ng educational assistance?'],
     steps: [
-      'Open Marketplace to browse items in your area.',
-      'Post an item when you want to sell, lend, donate, or offer something locally.',
-      'Use My Marketplace to manage your items and review buyer or seller transactions.',
+      ['Open Programs. Each program says who can apply and which documents to upload.', 'Buksan ang Programs. Nakasulat sa bawat programa kung sino ang puwede at anong dokumento ang ia-upload.'],
+      ['Press Apply. MunLink checks your age and town for you.', 'Pindutin ang Apply. Susuriin ng MunLink ang iyong edad at bayan.'],
+      ['Add one photo or PDF for each listed document, then send.', 'Magdagdag ng isang larawan o PDF para sa bawat dokumentong nakalista, saka ipadala.'],
+      ['Check My applications for the result. If a document is missing, upload it there.', 'Tingnan ang My applications para sa resulta. Kung may kulang na dokumento, doon ito i-upload.'],
     ],
-    href: '/marketplace',
-    hrefLabel: 'Open marketplace',
+    link: { to: '/programs', label: ['See open programs', 'Tingnan ang mga programa'] },
   },
   {
-    title: 'Report community concerns',
-    description: 'Send local concerns to your municipality and keep track of your submitted reports.',
-    icon: TriangleAlert,
+    id: 'market-post',
+    question: ['How do I sell, lend or give away something?', 'Paano magbenta, magpahiram o mamigay?'],
     steps: [
-      'Open Community Concerns and choose the report option.',
-      'Add the concern details clearly and attach evidence if needed.',
-      'Check the status of your reports from the same page.',
+      ['Open Marketplace and press Post an item.', 'Buksan ang Marketplace at pindutin ang Post an item.'],
+      ['Add up to 5 photos. The first one is the cover; drag or use the arrows to reorder.', 'Magdagdag ng hanggang 5 larawan. Ang una ang pabalat; i-drag o gamitin ang mga arrow para ayusin.'],
+      ['Choose Sell (set a price), Lend (set how many days) or Give away.', 'Piliin ang Ibenta (lagyan ng presyo), Ipahiram (ilang araw) o Ipamigay.'],
+      ['When neighbours ask for it, open My listings > Requests, pick one, and propose a time and public place to meet.', 'Kapag may humiling, buksan ang My listings > Requests, pumili ng isa, at magmungkahi ng oras at pampublikong lugar na kitaan.'],
     ],
-    href: '/problems',
-    hrefLabel: 'Open concerns',
+    notes: [
+      ['Only residents of your own town can ask for your items. Buyers see your first name and barangay, never your email or phone.', 'Mga residente lang ng iyong bayan ang puwedeng humingi. Unang pangalan at barangay mo lang ang makikita, hindi ang email o telepono.'],
+    ],
+    link: { to: '/marketplace', label: ['Open the marketplace', 'Buksan ang marketplace'] },
   },
   {
-    title: 'Apply to programs',
-    description: 'Review available programs for your municipality and submit an application when eligible.',
-    icon: ShieldCheck,
+    id: 'market-ask',
+    question: ['How do I buy or borrow an item?', 'Paano bumili o humiram ng item?'],
     steps: [
-      'Open Programs to see active opportunities.',
-      'Use the guided application steps to complete the form and upload supporting files.',
-      'Switch to your applications view to monitor progress.',
+      ['Open the listing and press Ask to buy, Ask to borrow, or Ask for this item. Add a short message if you like.', 'Buksan ang listing at pindutin ang Ask to buy, Ask to borrow, o Ask for this item. Puwedeng magdagdag ng maikling mensahe.'],
+      ['Wait for the owner to propose a time and place, then confirm it in My listings > Requests.', 'Hintayin ang mungkahing oras at lugar ng may-ari, saka kumpirmahin sa My listings > Requests.'],
+      ['Meet, check the item, then both of you mark it handed over and received.', 'Magkita, suriin ang item, at pareho ninyong markahan na naibigay at natanggap.'],
+      ['For borrowed items, mark it returned by the due date; the owner confirms they got it back.', 'Sa hiniram na item, markahang naisauli bago ang takdang araw; kukumpirmahin ng may-ari.'],
     ],
-    href: '/programs',
-    hrefLabel: 'Open programs',
+    notes: [['Several people can ask for the same item. The first one to confirm the owner\'s proposal gets it; the others are told.', 'Puwedeng humiling ang ilang tao sa iisang item. Ang unang kumumpirma sa mungkahi ng may-ari ang makakakuha; sasabihan ang iba.']],
   },
   {
-    title: 'Keep your profile updated',
-    description: 'Your account details help the system show the right municipality, barangay, and services.',
-    icon: User,
+    id: 'concern',
+    question: ['How do I report a problem in my area?', 'Paano mag-ulat ng problema sa aming lugar?'],
     steps: [
-      'Open Profile to review your personal details and photo.',
-      'Update your location details carefully so requests and local pages stay aligned with your account.',
-      'Use your profile if you need to manage notification preferences or submit a transfer request.',
+      ['Open Concerns and press Report a concern.', 'Buksan ang Concerns at pindutin ang Report a concern.'],
+      ['Add photos, pick a category, and say exactly where it is.', 'Magdagdag ng larawan, pumili ng kategorya, at sabihin kung saan mismo.'],
+      ['Follow the status on the same page; the office may reply there.', 'Sundan ang kalagayan sa parehong pahina; maaaring sumagot doon ang opisina.'],
     ],
-    href: '/profile',
-    hrefLabel: 'Open profile',
+    link: { to: '/problems', label: ['Report a concern', 'Mag-ulat'] },
+  },
+  {
+    id: 'special',
+    question: ['How do I register as a student, PWD or senior citizen?', 'Paano magparehistro bilang estudyante, PWD o senior citizen?'],
+    steps: [
+      ['Open Profile and find Special status.', 'Buksan ang Profile at hanapin ang Special status.'],
+      ['Upload the ID asked for (school ID and registration form, PWD ID, or senior citizen ID).', 'I-upload ang hinihinging ID (school ID at registration form, PWD ID, o senior citizen ID).'],
+      ['Once approved, discounts and exemptions apply to your document fees automatically.', 'Kapag naaprubahan, kusang ilalapat ang diskwento sa bayad ng dokumento.'],
+    ],
+    link: { to: '/profile', label: ['Open my profile', 'Buksan ang aking profile'] },
+  },
+  {
+    id: 'transfer',
+    question: ['I moved to another town in Zambales. What do I do?', 'Lumipat ako sa ibang bayan sa Zambales. Ano ang gagawin ko?'],
+    steps: [
+      ['Open Profile and request a transfer to your new municipality and barangay.', 'Buksan ang Profile at humiling ng transfer sa bago mong bayan at barangay.'],
+      ['Your current town releases you, then the new town accepts you.', 'Ilalabas ka ng kasalukuyang bayan, saka tatanggapin ng bagong bayan.'],
+      ['The new town checks your ID again before you can use its services.', 'Susuriin muli ng bagong bayan ang iyong ID bago mo magamit ang serbisyo nito.'],
+    ],
+    link: { to: '/profile', label: ['Request a transfer', 'Humiling ng transfer'] },
+  },
+]
+
+const FAQ: { q: [string, string]; a: [string, string] }[] = [
+  {
+    q: ['Why can I not see Olongapo?', 'Bakit wala ang Olongapo?'],
+    a: ['MunLink serves the 13 municipalities of the Province of Zambales. Olongapo is an independent city with its own services.', 'Naglilingkod ang MunLink sa 13 bayan ng Lalawigan ng Zambales. Ang Olongapo ay lungsod na may sariling serbisyo.'],
+  },
+  {
+    q: ['A page shows old information. How do I refresh it?', 'Luma ang nakikita sa pahina. Paano ito i-refresh?'],
+    a: ['Pages update on their own when you come back to the tab and every few minutes while open. You can also pull down or reload the page.', 'Kusang nag-a-update ang mga pahina pagbalik mo sa tab at bawat ilang minuto habang bukas. Puwede ring i-reload ang pahina.'],
+  },
+  {
+    q: ['Who can see my personal details?', 'Sino ang nakakakita ng aking personal na impormasyon?'],
+    a: ['Staff of your own municipality and barangay, only for their work, and every ID view is logged. Other residents see only your first name and barangay on marketplace listings.', 'Ang staff ng iyong bayan at barangay, para lang sa kanilang trabaho, at nakatala ang bawat pagtingin sa ID. Unang pangalan at barangay mo lang ang nakikita ng ibang residente sa marketplace.'],
+  },
+  {
+    q: ['I forgot my password.', 'Nakalimutan ko ang password ko.'],
+    a: ['Use Forgot password on the log-in page. We email you a link that works for a short time.', 'Gamitin ang Forgot password sa log-in page. Magpapadala kami ng link na may bisa nang sandali.'],
   },
 ]
 
 export default function ResidentHowToUsePage() {
-  const user = useAppStore((s) => s.user)
-  const municipalityVisual = getMunicipalityVisual({
-    municipalityName: (user as any)?.municipality_name,
-    municipalitySlug: (user as any)?.municipality_slug,
-  })
-  const municipalityName = (user as any)?.municipality_name || municipalityVisual.name
-  const barangayName = (user as any)?.barangay_name
+  const { t, lang } = useLang()
+  const [query, setQuery] = useState('')
+  const pick = (pair: [string, string]) => (lang === 'fil' ? pair[1] : pair[0])
+
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    if (!q) return TOPICS
+    return TOPICS.filter((topic) => [topic.question, ...topic.steps, ...(topic.notes || [])]
+      .some((pair) => pair[0].toLowerCase().includes(q) || pair[1].toLowerCase().includes(q)))
+  }, [query])
 
   return (
-    <div className={`min-h-screen bg-[#f6f7f9] font-sans`}>
-      <div className="container-responsive py-10 md:py-12 space-y-8">
-        <section className="rounded-[32px] border border-white/60 bg-white p-6 md:p-8 shadow-md ">
-          <div className="flex flex-col gap-5 md:flex-row md:items-start md:justify-between">
-            <div className="max-w-3xl">
-              <div className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-sm font-semibold text-slate-700">
-                <BookOpen className="h-4 w-4" />
-                Resident guide
-              </div>
-              <h1 className="mt-4 text-3xl font-bold tracking-tight text-slate-900 md:text-4xl">
-                How to use MunLink
-              </h1>
-              <p className="mt-3 text-base leading-7 text-slate-600 md:text-lg">
-                Start with the basics, then move through the features one by one. This guide only covers the tools that are already available in the resident website.
-              </p>
-            </div>
-            <div className={`rounded-lg border px-4 py-4 shadow-sm ${municipalityVisual.theme.panelClass}`}>
-              <div className="inline-flex items-center gap-2 text-sm font-semibold text-slate-700">
-                <MapPin className="h-4 w-4" />
-                Your current area
-              </div>
-              <div className="mt-2 text-xl font-bold text-slate-900">{municipalityName}</div>
-              {barangayName ? (
-                <div className="mt-1 text-sm text-slate-600">Barangay {barangayName}</div>
-              ) : (
-                <div className="mt-1 text-sm text-slate-600">Barangay not yet shown on your profile.</div>
-              )}
-            </div>
-          </div>
+    <div className="container-responsive py-8 sm:py-10">
+      <header className="max-w-3xl">
+        <h1 className="text-fluid-3xl font-semibold text-slate-900">{t('How to use MunLink', 'Paano gamitin ang MunLink')}</h1>
+        <p className="mt-2 text-slate-600">
+          {t('Short answers to the things residents do most. Pick a question or search.', 'Maikling sagot sa mga madalas gawin ng residente. Pumili ng tanong o maghanap.')}
+        </p>
+        <label className="relative mt-5 block max-w-xl">
+          <span className="sr-only">{t('Search help', 'Maghanap sa tulong')}</span>
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden="true" />
+          <input type="search" className="input-field pl-10" value={query} onChange={(e) => setQuery(e.target.value)}
+            placeholder={t('e.g. clearance, pay, borrow, ID', 'hal. clearance, bayad, hiram, ID')} />
+        </label>
+      </header>
 
-          <div className="mt-6 grid gap-3 md:grid-cols-3">
-            <QuickStep
-              title="1. Know your home area"
-              text="Check your dashboard header so you can confirm the municipality and barangay tied to your account."
-            />
-            <QuickStep
-              title="2. Choose one main task"
-              text="Most residents start with Updates, Documents, Marketplace, Concerns, or Programs."
-            />
-            <QuickStep
-              title="3. Track activity later"
-              text="Return to your dashboard, request history, or marketplace activity pages when you need follow-up details."
-            />
-          </div>
-        </section>
-
-        <section className="grid gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(320px,1fr)]">
-          <div className="grid gap-6 md:grid-cols-2">
-            {residentGuideSections.map((section) => (
-              <GuideCard key={section.title} section={section} />
+      <div className="mt-8 grid gap-8 lg:grid-cols-[16rem_minmax(0,1fr)]">
+        <nav aria-label={t('Questions', 'Mga tanong')} className="hidden lg:block">
+          <ol className="sticky top-24 space-y-1 border-l border-slate-200 text-sm">
+            {visible.map((topic) => (
+              <li key={topic.id}>
+                <a href={`#${topic.id}`} className="-ml-px block border-l-2 border-transparent py-1.5 pl-3 text-slate-600 hover:border-navy-600 hover:text-navy-800">
+                  {pick(topic.question)}
+                </a>
+              </li>
             ))}
-          </div>
+          </ol>
+        </nav>
 
-          <aside className="space-y-6">
-            <div className={`rounded-lg border p-6 shadow-sm ${municipalityVisual.theme.panelClass}`}>
-              <div className={`inline-flex h-12 w-12 items-center justify-center rounded-lg ${municipalityVisual.theme.iconClass}`}>
-                <MapPin className="h-6 w-6" />
-              </div>
-              <h2 className="mt-4 text-2xl font-bold text-slate-900">Municipality reminder</h2>
-              <p className="mt-3 text-sm leading-6 text-slate-700">{municipalityVisual.spotlight}</p>
-              <div className={`mt-4 inline-flex rounded-full px-3 py-1 text-xs font-semibold ${municipalityVisual.theme.chipClass}`}>
-                {municipalityVisual.fact}
-              </div>
-            </div>
+        <div className="min-w-0 space-y-4">
+          {visible.length === 0 ? (
+            <p className="rounded-lg border border-slate-200 bg-white p-5 text-slate-700">
+              {t('No answer matches that search. Try a shorter word, or ask at your municipal hall.', 'Walang sagot na tugma. Subukan ang mas maikling salita, o magtanong sa munisipyo.')}
+            </p>
+          ) : visible.map((topic) => (
+            <section key={topic.id} id={topic.id} className="scroll-mt-24 rounded-lg border border-slate-200 bg-white p-5 sm:p-6">
+              <h2 className="text-lg font-semibold text-slate-900">{pick(topic.question)}</h2>
+              <ol className="mt-3 list-decimal space-y-2 pl-5 text-slate-700 marker:font-semibold marker:text-navy-700">
+                {topic.steps.map((step) => <li key={step[0]} className="pl-1 leading-relaxed">{pick(step)}</li>)}
+              </ol>
+              {topic.notes?.length ? (
+                <div className="mt-4 space-y-1 border-l-2 border-navy-200 pl-3 text-sm text-slate-600">
+                  {topic.notes.map((note) => <p key={note[0]}>{pick(note)}</p>)}
+                </div>
+              ) : null}
+              {topic.link ? (
+                <Link to={topic.link.to} className="btn btn-secondary mt-4">{pick(topic.link.label)}</Link>
+              ) : null}
+            </section>
+          ))}
 
-            <div className="rounded-lg border border-slate-200 bg-white p-6 shadow-sm">
-              <div className="inline-flex h-12 w-12 items-center justify-center rounded-lg bg-slate-100 text-slate-700">
-                <Package className="h-6 w-6" />
-              </div>
-              <h2 className="mt-4 text-2xl font-bold text-slate-900">Helpful reminders</h2>
-              <ul className="mt-4 space-y-3 text-sm leading-6 text-slate-600">
-                <li>Use your registered municipality for document requests and local resident actions.</li>
-                <li>When you browse another municipality, treat it as view-only exploration unless the page clearly allows action.</li>
-                <li>Keep screenshots, request numbers, and transaction details when you need to follow up on a request.</li>
-              </ul>
-              <Link
-                to="/dashboard"
-                className="mt-5 inline-flex items-center justify-center rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white transition hover:bg-slate-800"
-              >
-                Back to dashboard
-              </Link>
+          <section aria-labelledby="faq-heading" className="pt-4">
+            <h2 id="faq-heading" className="text-lg font-semibold text-slate-900">{t('Other questions', 'Iba pang tanong')}</h2>
+            <div className="mt-3 divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white">
+              {FAQ.map((item) => (
+                <details key={item.q[0]} className="group px-5 py-4">
+                  <summary className="flex cursor-pointer list-none items-center justify-between gap-3 font-medium text-slate-900">
+                    {pick(item.q)}
+                    <span aria-hidden="true" className="text-slate-400 group-open:hidden">+</span>
+                    <span aria-hidden="true" className="hidden text-slate-400 group-open:inline">−</span>
+                  </summary>
+                  <p className="mt-2 text-slate-700">{pick(item.a)}</p>
+                </details>
+              ))}
             </div>
-          </aside>
-        </section>
+            <p className="mt-4 text-sm text-slate-600">
+              {t('Still stuck? Visit or call your municipal hall; the staff can see your requests.', 'May problema pa rin? Pumunta o tumawag sa munisipyo; nakikita ng staff ang iyong mga hiling.')}
+            </p>
+          </section>
+        </div>
       </div>
     </div>
-  )
-}
-
-function QuickStep({ title, text }: { title: string; text: string }) {
-  return (
-    <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
-      <div className="text-sm font-semibold text-slate-900">{title}</div>
-      <p className="mt-2 text-sm leading-6 text-slate-600">{text}</p>
-    </div>
-  )
-}
-
-function GuideCard({ section }: { section: GuideSection }) {
-  const Icon = section.icon
-
-  return (
-    <article className="rounded-lg border border-slate-200 bg-white p-6 shadow-sm transition hover:shadow-md">
-      <div className="inline-flex h-12 w-12 items-center justify-center rounded-lg bg-slate-100 text-slate-700">
-        <Icon className="h-6 w-6" />
-      </div>
-      <h2 className="mt-4 text-xl font-bold text-slate-900">{section.title}</h2>
-      <p className="mt-2 text-sm leading-6 text-slate-600">{section.description}</p>
-      <ol className="mt-4 space-y-3 text-sm leading-6 text-slate-600">
-        {section.steps.map((step, index) => (
-          <li key={step} className="flex gap-3">
-            <span className="mt-0.5 inline-flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full bg-slate-900 text-xs font-semibold text-white">
-              {index + 1}
-            </span>
-            <span>{step}</span>
-          </li>
-        ))}
-      </ol>
-      <Link
-        to={section.href}
-        className="mt-5 inline-flex items-center rounded-lg bg-sky-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-sky-700"
-      >
-        {section.hrefLabel}
-      </Link>
-    </article>
   )
 }

@@ -30,9 +30,6 @@ qrcode[pil]==7.4.2
 # HTTP (Supabase Storage REST, email providers)
 requests==2.34.2
 
-# Payments
-stripe==14.3.0
-
 # Utilities
 python-dotenv==1.2.4
 

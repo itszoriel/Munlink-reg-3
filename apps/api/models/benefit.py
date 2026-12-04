@@ -26,8 +26,8 @@ class BenefitProgram(db.Model):
     program_type = db.Column(db.String(50), nullable=False)  # financial, educational, health, livelihood
     
     # Municipality (if municipality-specific)
-    municipality_id = db.Column(db.Integer, db.ForeignKey('municipalities.id'), nullable=True)
-    barangay_id = db.Column(db.Integer, db.ForeignKey('barangays.id'), nullable=True)
+    municipality_id = db.Column(db.Integer, db.ForeignKey('municipalities.id'), nullable=True, index=True)
+    barangay_id = db.Column(db.Integer, db.ForeignKey('barangays.id'), nullable=True, index=True)
     
     # Eligibility Criteria (stored as JSON)
     eligibility_criteria = db.Column(db.JSON, nullable=True)

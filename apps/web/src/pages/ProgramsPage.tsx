@@ -1,988 +1,548 @@
-import { StatusBadge, Card, EmptyState } from '@munlink/ui'
-import TownPicker from '@/components/TownPicker'
-import { useEffect, useState, useMemo, useRef } from 'react'
-import { ArrowRight, ArrowLeft, CheckCircle2, XCircle } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
+import { CheckCircle2, FileText, XCircle } from 'lucide-react'
+import { EmptyState, MediaPicker, Modal, ModalActions, SkeletonGrid, SkeletonList, releaseMedia, type MediaItem } from '@munlink/ui'
+import TownPicker from '@/components/TownPicker'
 import GatedAction from '@/components/GatedAction'
+import SafeImage from '@/components/SafeImage'
 import { useAppStore } from '@/lib/store'
 import { authApi, benefitsApi, mediaUrl } from '@/lib/api'
 import { useCachedFetch } from '@/lib/useCachedFetch'
 import { CACHE_KEYS, invalidateMultiple } from '@/lib/dataStore'
-import Modal from '@/components/ui/Modal'
-import Stepper from '@/components/ui/Stepper'
-import FileUploader from '@/components/ui/FileUploader'
+import { useLang } from '@/lib/i18n'
+import { usePickerLabels } from '@/lib/pickerLabels'
 
 type Program = {
-  id: string | number
+  id: number
   name: string
-  summary?: string
   description?: string
-  municipality?: string
-  eligibility?: string[]
-  eligibility_criteria?: string[]
-  requirements?: string[]
-  required_documents?: string[]
+  summary?: string
+  program_type?: string
+  municipality_id?: number
+  image_path?: string
+  image_url?: string
+  eligibility_criteria?: unknown
+  requirements?: unknown
+  required_documents?: unknown
+}
+
+type T = (en: string, fil: string) => string
+
+function toStringArray(value: unknown): string[] {
+  let list = value
+  if (typeof list === 'string') {
+    const raw = list.trim()
+    if (!raw) return []
+    try { list = JSON.parse(raw) } catch { return [raw] }
+  }
+  return Array.isArray(list) ? list.map((item) => String(item ?? '').trim()).filter(Boolean) : []
+}
+
+const requiredDocs = (p: any): string[] => toStringArray(p?.requirements ?? p?.required_documents)
+
+function parseCriteria(value: unknown): Record<string, any> | null {
+  let c = value
+  if (typeof c === 'string') {
+    try { c = JSON.parse(c) } catch { return null }
+  }
+  return c && typeof c === 'object' && !Array.isArray(c) && Object.keys(c).length ? (c as Record<string, any>) : null
+}
+
+function whoCanApply(p: Program, t: T): string {
+  const c = parseCriteria(p.eligibility_criteria)
+  if (!c) return t('Any verified resident', 'Sinumang beripikadong residente')
+  const parts: string[] = []
+  const min = c.age_min ?? (typeof c.age === 'number' ? c.age : null)
+  if (min != null) parts.push(c.age_max ? t(`Age ${min} to ${c.age_max}`, `Edad ${min} hanggang ${c.age_max}`) : t(`Age ${min} and up`, `Edad ${min} pataas`))
+  if (c.location_required === true) parts.push(t('Registered in this town', 'Nakarehistro sa bayang ito'))
+  return parts.join(' · ') || t('Any verified resident', 'Sinumang beripikadong residente')
+}
+
+function typeLabel(type: string | undefined, t: T): string {
+  switch (type) {
+    case 'financial': return t('Financial aid', 'Tulong pinansyal')
+    case 'educational': return t('Education', 'Edukasyon')
+    case 'health': return t('Health', 'Kalusugan')
+    case 'livelihood': return t('Livelihood', 'Kabuhayan')
+    default: return t('Program', 'Programa')
+  }
+}
+
+function statusInfo(status: string, t: T): { label: string; cls: string } {
+  switch (status) {
+    case 'pending': return { label: t('Received', 'Natanggap'), cls: 'pill-neutral' }
+    case 'under_review': return { label: t('Being reviewed', 'Sinusuri'), cls: 'pill-ocean' }
+    case 'approved': return { label: t('Approved', 'Aprubado'), cls: 'pill-success' }
+    case 'rejected': return { label: t('Not approved', 'Hindi naaprubahan'), cls: 'pill-error' }
+    default: return { label: status, cls: 'pill-neutral' }
+  }
+}
+
+function ageOf(dob?: string | null): number | null {
+  if (!dob) return null
+  const birth = new Date(dob)
+  if (Number.isNaN(birth.getTime())) return null
+  const today = new Date()
+  let age = today.getFullYear() - birth.getFullYear()
+  const m = today.getMonth() - birth.getMonth()
+  if (m < 0 || (m === 0 && today.getDate() < birth.getDate())) age--
+  return age
 }
 
 export default function ProgramsPage() {
+  const { t } = useLang()
+  const pickerLabels = usePickerLabels()
   const selectedMunicipality = useAppStore((s) => s.selectedMunicipality)
   const selectedProvince = useAppStore((s) => s.selectedProvince)
   const user = useAppStore((s) => s.user)
   const isAuthenticated = useAppStore((s) => s.isAuthenticated)
-  const [typeFilter, setTypeFilter] = useState('all')
-  const [open, setOpen] = useState(false)
-  const [step, setStep] = useState(1)
-  const [selected, setSelected] = useState<Program | null>(null)
-  const [applying, setApplying] = useState(false)
-  const [result, setResult] = useState<any>(null)
-  const [tab, setTab] = useState<'programs'|'applications'>('programs')
-  const [uploadedFiles, setUploadedFiles] = useState<File[]>([])
-  const [uploadingDocs, setUploadingDocs] = useState(false)
-  const [pendingApplicationId, setPendingApplicationId] = useState<number | null>(null)
-  const [retryTarget, setRetryTarget] = useState<any | null>(null)
-  const [retryFiles, setRetryFiles] = useState<File[]>([])
-  const [retrySubmitting, setRetrySubmitting] = useState(false)
-  const [retryError, setRetryError] = useState<string | null>(null)
-  const [applicationsNotice, setApplicationsNotice] = useState<string | null>(null)
   const [searchParams] = useSearchParams()
-  const [openId, setOpenId] = useState<string | number | null>(null)
-  const submitInFlightRef = useRef(false)
-  
-  // Municipality scoping logic
-  // Logged-in users: Can ONLY see programs from their registered municipality
-  // Guests: Must select province AND municipality before programs load
+  const [tab, setTab] = useState<'programs' | 'applications'>('programs')
+  const [typeFilter, setTypeFilter] = useState('all')
+  const [viewing, setViewing] = useState<Program | null>(null)
+  const [applyingTo, setApplyingTo] = useState<Program | null>(null)
+  const [completing, setCompleting] = useState<any | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+
   const userMunicipalityId = (user as any)?.municipality_id
   const userMunicipalityName = (user as any)?.municipality_name
-  const effectiveMunicipalityId = isAuthenticated && userMunicipalityId 
-    ? userMunicipalityId  // Force user's municipality for logged-in users
-    : selectedMunicipality?.id  // Allow selection for guests
-  
-  // For guests: Check if location is fully selected
-  const guestHasProvince = !isAuthenticated && !!selectedProvince?.id
-  const guestHasMunicipality = !isAuthenticated && !!selectedMunicipality?.id
-  const guestLocationComplete = guestHasProvince && guestHasMunicipality
-  
-  // Should we fetch programs?
-  // - Logged-in users: Always fetch (their municipality is known)
-  // - Guests: Only fetch if both province AND municipality are selected
-  const shouldFetchPrograms = isAuthenticated || guestLocationComplete
-  
-  const [eligibilityCheck, setEligibilityCheck] = useState<{
-    age: { passed: boolean; message: string; required: boolean }
-    location: { passed: boolean; message: string; required: boolean }
-    hasTags: boolean
-    overall: boolean
-  } | null>(null)
-  const [additionalEligibilityData, setAdditionalEligibilityData] = useState<Record<string, any>>({})
-  const [userProfile, setUserProfile] = useState<any>(null)
-  
-  // Fetch full user profile when modal opens to get date_of_birth
-  useEffect(() => {
-    if (open && selected && isAuthenticated) {
-      const fetchProfile = async () => {
-        try {
-          const profileRes = await authApi.getProfile()
-          const profileData = (profileRes as any).data || profileRes
-          setUserProfile(profileData)
-        } catch (e) {
-          console.error('Failed to fetch user profile:', e)
-          setUserProfile(user) // Fallback to store user
-        }
-      }
-      fetchProfile()
-    }
-  }, [open, selected, isAuthenticated])
+  const effectiveMunicipalityId = isAuthenticated && userMunicipalityId ? userMunicipalityId : selectedMunicipality?.id
+  const guestLocationComplete = !isAuthenticated && !!selectedProvince?.id && !!selectedMunicipality?.id
+  const shouldFetch = isAuthenticated || guestLocationComplete
 
-  // Use cached fetch for programs
-  // For logged-in users, API will enforce their municipality server-side
-  // For guests, only fetch when both province AND municipality are selected
+  useEffect(() => {
+    if (isAuthenticated && (searchParams.get('tab') || '').toLowerCase() === 'applications') setTab('applications')
+    if (!isAuthenticated) setTab('programs')
+  }, [searchParams, isAuthenticated])
+
   const { data: programsData, loading: programsLoading } = useCachedFetch(
     CACHE_KEYS.BENEFITS_PROGRAMS,
     () => {
-      const params: any = {}
-      // Only pass municipality_id for guests - backend ignores it for logged-in users anyway
-      if (!isAuthenticated && effectiveMunicipalityId) {
-        params.municipality_id = effectiveMunicipalityId
-      }
+      const params: Record<string, unknown> = {}
+      if (!isAuthenticated && effectiveMunicipalityId) params.municipality_id = effectiveMunicipalityId
       if (typeFilter !== 'all') params.type = typeFilter
       return benefitsApi.getPrograms(params)
     },
-    { 
-      dependencies: [effectiveMunicipalityId, typeFilter, isAuthenticated], 
-      staleTime: 5 * 60 * 1000,
-      enabled: shouldFetchPrograms  // Only fetch when location is ready
-    }
+    { dependencies: [effectiveMunicipalityId, typeFilter, isAuthenticated], staleTime: 2 * 60 * 1000, enabled: shouldFetch },
   )
-  const programs = shouldFetchPrograms ? ((programsData as any)?.data?.programs || []) : []
+  const programs = (shouldFetch ? ((programsData as any)?.data?.programs || []) : []) as Program[]
 
-  // Use cached fetch for my applications
   const { data: applicationsData, loading: applicationsLoading, refetch: refetchApplications } = useCachedFetch(
     CACHE_KEYS.MY_APPLICATIONS,
     () => benefitsApi.getMyApplications(),
-    { enabled: isAuthenticated, staleTime: 2 * 60 * 1000 }
+    { enabled: isAuthenticated, staleTime: 60 * 1000, refreshInterval: 2 * 60 * 1000 },
   )
-  const applications = (applicationsData as any)?.data?.applications || []
-  const appliedProgramIds = useMemo(() => {
-    const ids = new Set<number>()
-    applications.forEach((application: any) => {
-      const value = Number(application?.program_id ?? application?.program?.id)
-      if (Number.isFinite(value) && value > 0) ids.add(value)
-    })
-    return ids
-  }, [applications])
+  const applications = ((applicationsData as any)?.data?.applications || []) as any[]
+  const appliedIds = useMemo(() => new Set(applications.map((a) => Number(a.program_id ?? a.program?.id)).filter(Boolean)), [applications])
+  const needsAction = applications.filter((a) => a.status !== 'approved' && requiredDocs(a.program).length > toStringArray(a.supporting_documents).length).length
 
-  const loading = tab === 'programs' ? programsLoading : applicationsLoading
+  const types = [
+    ['all', t('All', 'Lahat')], ['financial', t('Financial aid', 'Tulong pinansyal')], ['educational', t('Education', 'Edukasyon')],
+    ['health', t('Health', 'Kalusugan')], ['livelihood', t('Livelihood', 'Kabuhayan')],
+  ] as const
 
-  // Initialize tab from query param (?tab=applications)
-  useEffect(() => {
-    const t = (searchParams.get('tab') || '').toLowerCase()
-    if (t === 'applications') setTab('applications')
-  }, [searchParams])
-
-  const toStringArray = (value: any): string[] => {
-    if (Array.isArray(value)) {
-      return value.map((item) => String(item || '').trim()).filter(Boolean)
-    }
-    if (typeof value === 'string') {
-      const raw = value.trim()
-      if (!raw) return []
-      try {
-        const parsed = JSON.parse(raw)
-        if (Array.isArray(parsed)) {
-          return parsed.map((item) => String(item || '').trim()).filter(Boolean)
-        }
-      } catch {
-        // keep raw value fallback
-      }
-      return [raw]
-    }
-    return []
-  }
-
-  // Helper function to safely get requirements array
-  const getRequirementsArray = (program: Program | null): string[] => {
-    if (!program) return []
-    const requirements = (program as any).requirements ?? (program as any).required_documents
-    return toStringArray(requirements)
-  }
-
-  const getSupportingDocumentsArray = (application: any): string[] =>
-    toStringArray(application?.supporting_documents)
-
-  const getMissingRequiredDocumentsCount = (application: any): number => {
-    const required = getRequirementsArray((application?.program || null) as Program | null)
-    const uploaded = getSupportingDocumentsArray(application)
-    return Math.max(0, required.length - uploaded.length)
-  }
-
-  const selectedRequiredDocuments = useMemo(() => getRequirementsArray(selected), [selected])
-  const selectedMissingRequiredCount = Math.max(0, selectedRequiredDocuments.length - uploadedFiles.length)
-  const selectedHasIncompleteRequiredDocs = selectedRequiredDocuments.length > 0 && selectedMissingRequiredCount > 0
-
-  // Check eligibility automatically when modal opens - using tag-based system
-  const checkEligibility = useMemo(() => {
-    const currentUser = userProfile || user
-    if (!selected || !currentUser) return null
-    
-    const criteria = (selected as any).eligibility_criteria
-    let ageCheck = { passed: true, message: 'Age requirement: Not required', required: false }
-    let locationCheck = { passed: true, message: 'Location requirement: Not required', required: false }
-    
-    // Parse criteria - handle tag-based format
-    let parsedCriteria: any = null
-    if (typeof criteria === 'string') {
-      try {
-        parsedCriteria = JSON.parse(criteria)
-      } catch {
-        parsedCriteria = null
-      }
-    } else {
-      parsedCriteria = criteria
-    }
-    
-    // If no eligibility tags exist, program is open to all
-    if (!parsedCriteria || (typeof parsedCriteria === 'object' && Object.keys(parsedCriteria).length === 0)) {
-      return {
-        age: { passed: true, message: 'Age requirement: Not required', required: false },
-        location: { passed: true, message: 'Location requirement: Not required', required: false },
-        hasTags: false,
-        overall: true
-      }
-    }
-    
-    // Handle tag-based format
-    if (typeof parsedCriteria === 'object' && !Array.isArray(parsedCriteria)) {
-      // Age Tag Check
-      if ('age_min' in parsedCriteria || 'age' in parsedCriteria) {
-        ageCheck.required = true
-        const userDob = (currentUser as any).date_of_birth
-        if (!userDob) {
-          ageCheck.passed = false
-          ageCheck.message = 'Does not meet age requirement (Date of birth is required)'
-        } else {
-          const today = new Date()
-          const birthDate = new Date(userDob)
-          let age = today.getFullYear() - birthDate.getFullYear()
-          const monthDiff = today.getMonth() - birthDate.getMonth()
-          if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < birthDate.getDate())) {
-            age--
-          }
-          
-          const minAge = parsedCriteria.age_min || (typeof parsedCriteria.age === 'number' ? parsedCriteria.age : null)
-          const maxAge = parsedCriteria.age_max || null
-          
-          if (minAge !== null) {
-            if (maxAge !== null) {
-              ageCheck.passed = age >= minAge && age <= maxAge
-              ageCheck.message = ageCheck.passed
-                ? `Meets age requirement (${age} years old, required: ${minAge}-${maxAge})`
-                : `Does not meet age requirement (${age} years old, required: ${minAge}-${maxAge})`
-            } else {
-              ageCheck.passed = age >= minAge
-              ageCheck.message = ageCheck.passed
-                ? `Meets age requirement (${age} years old, minimum ${minAge})`
-                : `Does not meet age requirement (${age} years old, minimum ${minAge} required)`
-            }
-          }
-        }
-      }
-      
-      // Location Tag Check
-      if ('location_required' in parsedCriteria && parsedCriteria.location_required === true) {
-        locationCheck.required = true
-        const userMunicipalityId = (currentUser as any).municipality_id
-        const programMunicipalityId = (selected as any).municipality_id
-        
-        if (!userMunicipalityId) {
-          locationCheck.passed = false
-          locationCheck.message = 'Not registered in required municipality (Municipality information required)'
-        } else if (programMunicipalityId && userMunicipalityId !== programMunicipalityId) {
-          locationCheck.passed = false
-          locationCheck.message = 'Not registered in required municipality'
-        } else {
-          locationCheck.passed = true
-          locationCheck.message = 'Registered in required municipality'
-        }
-      }
-    }
-    
-    const overall = (!ageCheck.required || ageCheck.passed) && 
-                    (!locationCheck.required || locationCheck.passed)
-    
-    return {
-      age: ageCheck,
-      location: locationCheck,
-      hasTags: !!(parsedCriteria && Object.keys(parsedCriteria).length > 0),
-      overall
-    }
-  }, [selected, user, userProfile])
-
-  // Update eligibility check when modal opens
-  useEffect(() => {
-    if (open && selected) {
-      setEligibilityCheck(checkEligibility)
-      setStep(1)
-      setAdditionalEligibilityData({})
-      setUploadedFiles([])
-      setPendingApplicationId(null)
-      setResult(null)
-    }
-  }, [open, selected, checkEligibility])
-
-  const closeRetryModal = () => {
-    setRetryTarget(null)
-    setRetryFiles([])
-    setRetryError(null)
-    setRetrySubmitting(false)
-  }
-
-  const submitRetryDocuments = async () => {
-    if (!retryTarget) return
-    if (retryFiles.length === 0) {
-      setRetryError('Please upload at least one document before submitting.')
-      return
-    }
-
-    setRetrySubmitting(true)
-    setRetryError(null)
-    try {
-      const formData = new FormData()
-      retryFiles.forEach((file) => formData.append('file', file))
-      await benefitsApi.uploadDocs(Number(retryTarget.id), formData)
-
-      const currentStatus = String(retryTarget.status || '').toLowerCase()
-      if (currentStatus === 'rejected') {
-        await benefitsApi.resubmitApplication(Number(retryTarget.id))
-        setApplicationsNotice('Documents uploaded. Your application was resubmitted for review.')
-      } else {
-        setApplicationsNotice('Documents uploaded successfully.')
-      }
-
-      closeRetryModal()
-      await refetchApplications()
-      invalidateMultiple([CACHE_KEYS.MY_APPLICATIONS])
-    } catch (e: any) {
-      const errorMsg = e?.response?.data?.error || e?.message || 'Failed to upload required documents'
-      setRetryError(errorMsg)
-    } finally {
-      setRetrySubmitting(false)
-    }
-  }
+  const applyButton = (p: Program, className: string) => appliedIds.has(Number(p.id)) ? (
+    <button type="button" className={`btn btn-secondary ${className}`} onClick={() => setTab('applications')}>{t('Applied: see status', 'Nag-apply na: tingnan')}</button>
+  ) : (
+    <GatedAction required="fullyVerified" onAllowed={() => { setViewing(null); setApplyingTo(p) }} featureDescription={t(`Apply for ${p.name}`, `Mag-apply sa ${p.name}`)}>
+      <button type="button" className={`btn btn-primary ${className}`}>{t('Apply', 'Mag-apply')}</button>
+    </GatedAction>
+  )
 
   return (
-    <div className="container-responsive py-12">
-      <div className="mb-3">
-        <h1 className="text-fluid-3xl font-semibold">Programs with Benefits</h1>
-        <p className="text-gray-600">Explore available programs. You can view details without logging in; applying requires an account.</p>
+    <div className="container-responsive py-8 sm:py-10">
+      <div className="mb-5">
+        <h1 className="text-fluid-3xl font-semibold text-slate-900">{t('Programs and benefits', 'Mga programa at benepisyo')}</h1>
+        <p className="mt-1 text-sm text-slate-600">
+          {isAuthenticated && userMunicipalityName
+            ? t(`Assistance you can apply for in ${userMunicipalityName}.`, `Mga tulong na maaari mong applyan sa ${userMunicipalityName}.`)
+            : t('Assistance programs run by your municipality. Anyone can read them; applying needs a verified account.', 'Mga programang tulong ng iyong bayan. Lahat ay puwedeng bumasa; kailangan ng beripikadong account para mag-apply.')}
+        </p>
       </div>
 
-      <Card className="mb-6">
-        <div className="flex flex-col md:flex-row md:items-center gap-3 md:gap-4">
-          <div className="flex items-center gap-2">
-            <label className="text-sm text-gray-600">Type</label>
-            <select className="input-field" value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}>
-              <option value="all">All</option>
-              <option value="financial">Financial</option>
-              <option value="educational">Educational</option>
-              <option value="health">Health</option>
-              <option value="livelihood">Livelihood</option>
-            </select>
-          </div>
-          <div className="flex items-center gap-2 md:ml-auto">
-            <button className={`btn ${tab==='programs'?'btn-primary':'btn-secondary'}`} onClick={() => setTab('programs')}>Programs</button>
-            <GatedAction
-              required="fullyVerified"
-              onAllowed={() => setTab('applications')}
-              featureDescription="View your benefit program applications"
-            >
-              <button className={`btn ${tab==='applications'?'btn-primary':'btn-secondary'}`}>My Applications</button>
-            </GatedAction>
-          </div>
+      <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div className="inline-flex max-w-full overflow-x-auto rounded-md border border-slate-300 bg-white p-0.5" role="tablist">
+          <button type="button" role="tab" aria-selected={tab === 'programs'} onClick={() => setTab('programs')}
+            className={`min-h-[40px] flex-shrink-0 rounded px-4 text-sm font-medium ${tab === 'programs' ? 'bg-navy-700 text-white' : 'text-slate-700 hover:bg-slate-50'}`}>
+            {t('Open programs', 'Bukas na programa')}
+          </button>
+          <GatedAction required="fullyVerified" onAllowed={() => setTab('applications')} featureDescription={t('See your applications', 'Tingnan ang iyong mga application')}>
+            <button type="button" role="tab" aria-selected={tab === 'applications'}
+              className={`inline-flex min-h-[40px] flex-shrink-0 items-center gap-2 rounded px-4 text-sm font-medium ${tab === 'applications' ? 'bg-navy-700 text-white' : 'text-slate-700 hover:bg-slate-50'}`}>
+              {t('My applications', 'Aking mga application')}
+              {needsAction > 0 ? <span className={`rounded px-1.5 text-xs ${tab === 'applications' ? 'bg-white/20' : 'bg-amber-100 text-amber-900'}`}>{needsAction}</span> : null}
+            </button>
+          </GatedAction>
         </div>
-      </Card>
+        {tab === 'programs' && shouldFetch ? (
+          <select aria-label={t('Program type', 'Uri ng programa')} className="input-field min-h-[40px] py-2 text-sm sm:w-56" value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}>
+            {types.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        ) : null}
+      </div>
 
-      {/* Municipality scoping information */}
-      {isAuthenticated && userMunicipalityName && (
-        <div className="mb-4 p-3 rounded-lg border border-blue-200 bg-blue-50 text-sm text-blue-900">
-          <strong>Showing programs for:</strong> {userMunicipalityName}
-          <span className="text-blue-600 ml-2">(your registered municipality)</span>
+      {!shouldFetch && tab === 'programs' ? (
+        <div className="rounded-lg border border-slate-200 bg-white p-5">
+          <TownPicker description={t('Each municipality runs its own programs. Pick one to see what is open.', 'Bawat bayan ay may sariling programa. Pumili para makita ang bukas.')} />
         </div>
-      )}
-      {!isAuthenticated && guestLocationComplete && (
-        <div className="mb-4 p-3 rounded-lg border border-gray-200 bg-gray-50 text-sm text-gray-700">
-          <strong>Browsing programs in:</strong> {selectedMunicipality?.name}
-          <span className="text-gray-500 ml-2">(Sign in to apply for programs in your registered municipality)</span>
-        </div>
-      )}
+      ) : null}
 
-      {/* Guest location selection prompts */}
-      {!isAuthenticated && !guestHasProvince && tab === 'programs' && (
-        <div className="py-12">
-          <div className="rounded-lg border border-slate-200 bg-white p-5">
-            <TownPicker description="Each municipality runs its own assistance programs. Pick one to see what is open." />
-          </div>
-        </div>
-      )}
-      {!isAuthenticated && guestHasProvince && !guestHasMunicipality && tab === 'programs' && (
-        <div className="py-12">
-          <div className="rounded-lg border border-slate-200 bg-white p-5">
-            <TownPicker description="Each municipality runs its own assistance programs. Pick one to see what is open." />
-          </div>
-        </div>
-      )}
+      {notice ? <p role="status" className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900">{notice}</p> : null}
 
-      {/* Only show content when location is ready (or user is authenticated) */}
-      {shouldFetchPrograms && (
-        <>
-          {/* Only show skeleton on first load when no cached data */}
-          {loading && (tab === 'programs' ? programs.length === 0 : applications.length === 0) ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {Array.from({ length: 6 }).map((_, i) => (
-                <div key={i} className="skeleton-card h-40" />
-              ))}
-            </div>
-          ) : tab==='programs' ? (
-            programs.length === 0 ? (
-              <EmptyState title="No open programs" description="This municipality has no programs accepting applications right now. New programs are also posted under Announcements." />
-            ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {programs.map((p: Program) => {
-              const desc = (p as any).description || p.summary || ''
-              const eligibility = (p.eligibility || (p as any).eligibility_criteria || []) as string[]
-              const requirements = getRequirementsArray(p)
-              const alreadyApplied = appliedProgramIds.has(Number(p.id))
-              const img = (p as any).image_path ? mediaUrl((p as any).image_path) : ((p as any).image_url ? mediaUrl((p as any).image_url) : undefined)
+      {shouldFetch && tab === 'programs' ? (
+        programsLoading ? (
+          <SkeletonGrid count={6} media="photo" lines={2} footer label={t('Loading programs', 'Nilo-load ang mga programa')} />
+        ) : programs.length === 0 ? (
+          <EmptyState icon="gift" title={t('No open programs right now', 'Walang bukas na programa ngayon')}
+            description={t('New programs are also posted under Announcements.', 'Ipinapaskil din ang mga bagong programa sa Mga Anunsyo.')} />
+        ) : (
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {programs.map((p) => {
+              const img = p.image_path || p.image_url
+              const docs = requiredDocs(p)
               return (
-              <Card key={p.id} className="flex flex-col">
-                {img ? (
-                  <div className="mb-3 -mx-4 -mt-4 overflow-hidden rounded-t-lg border-b border-[var(--color-border)] bg-gray-50">
-                    <img src={img} alt={`${p.name} image`} className="w-full h-48 object-contain" />
-                  </div>
-                ) : null}
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <h3 className="text-lg font-semibold truncate">{p.name}</h3>
-                    {openId!==p.id && (
-                      <p className="text-sm text-gray-700 mt-1 line-clamp-2">{desc}</p>
+                <article key={p.id} className="flex min-w-0 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white">
+                  <button type="button" onClick={() => setViewing(p)} className="block aspect-[4/3] bg-slate-100" aria-label={t(`Details of ${p.name}`, `Detalye ng ${p.name}`)}>
+                    {img ? <SafeImage src={mediaUrl(img)} alt="" className="h-full w-full [&>img]:object-contain" /> : (
+                      <span className="flex h-full items-center justify-center text-slate-400"><FileText className="h-8 w-8" aria-hidden="true" /></span>
                     )}
-                  </div>
-                  <button
-                    className="btn-ghost text-blue-700 shrink-0"
-                    onClick={() => setOpenId(openId===p.id ? null : p.id)}
-                    aria-expanded={openId===p.id}
-                  >
-                    {openId===p.id ? 'Hide' : 'View details'}
                   </button>
-                </div>
-                {openId===p.id && (
-                  <div className="mt-3 space-y-3">
-                    {p.municipality && (
-                      <div className="text-xs text-gray-500">{p.municipality}</div>
-                    )}
-                    {desc && (
-                      <div>
-                        <div className="text-xs font-semibold text-gray-500 uppercase mb-1">Details</div>
-                        <p className="text-sm text-gray-700">{desc}</p>
-                      </div>
-                    )}
-                    {eligibility.length > 0 && (
-                      <div>
-                        <div className="text-xs font-semibold text-gray-500 uppercase mb-1">Eligibility</div>
-                        <ul className="list-disc list-inside text-sm text-gray-700 space-y-0.5">
-                          {eligibility.map((e, i) => (<li key={i}>{e}</li>))}
-                        </ul>
-                      </div>
-                    )}
-                    {requirements.length > 0 && (
-                      <div>
-                        <div className="text-xs font-semibold text-gray-500 uppercase mb-1">Requirements</div>
-                        <ul className="list-disc list-inside text-sm text-gray-700 space-y-0.5">
-                          {requirements.map((r, i) => (<li key={i}>{r}</li>))}
-                        </ul>
-                      </div>
-                    )}
-                    {!(desc && String(desc).trim()) && eligibility.length===0 && requirements.length===0 && (
-                      <div className="text-sm text-gray-600">No details provided.</div>
-                    )}
+                  <div className="flex flex-1 flex-col p-4">
+                    <span className="pill pill-neutral self-start">{typeLabel(p.program_type, t)}</span>
+                    <h2 className="mt-2 line-clamp-2 break-words font-semibold text-slate-900">{p.name}</h2>
+                    <p className="mt-1 line-clamp-3 text-sm text-slate-600">{p.description || p.summary}</p>
+                    <dl className="mt-3 space-y-1 text-xs text-slate-600">
+                      <div><dt className="inline font-medium text-slate-700">{t('Who can apply', 'Sino ang puwede')}: </dt><dd className="inline">{whoCanApply(p, t)}</dd></div>
+                      <div><dt className="inline font-medium text-slate-700">{t('Documents', 'Mga dokumento')}: </dt><dd className="inline">{docs.length ? docs.length : t('None', 'Wala')}</dd></div>
+                    </dl>
+                    <div className="mt-auto grid grid-cols-2 gap-2 pt-4">
+                      <button type="button" className="btn btn-secondary" onClick={() => setViewing(p)}>{t('Details', 'Detalye')}</button>
+                      {applyButton(p, '')}
+                    </div>
                   </div>
-                )}
-                <div className="mt-4">
-                  {alreadyApplied ? (
-                    <button type="button" className="btn btn-secondary w-full cursor-not-allowed opacity-80" disabled>
-                      Already Applied
-                    </button>
-                  ) : (
-                    <GatedAction
-                      required="fullyVerified"
-                      onAllowed={() => {
-                        setSelected(p)
-                        setOpen(true)
-                        setStep(1)
-                      }}
-                      featureDescription={`Apply for ${p.name}`}
-                    >
-                      <button className="btn btn-primary w-full">Apply Now</button>
-                    </GatedAction>
-                  )}
-                </div>
-              </Card>
+                </article>
               )
             })}
           </div>
         )
-      ) : (
-        applications.length === 0 ? (
-          <EmptyState title="No applications yet" description="Submit an application to see it here." />
+      ) : null}
+
+      {tab === 'applications' ? (
+        applicationsLoading ? (
+          <SkeletonList rows={3} avatar={false} label={t('Loading applications', 'Nilo-load ang mga application')} />
+        ) : applications.length === 0 ? (
+          <EmptyState icon="clipboard" title={t('No applications yet', 'Wala pang application')}
+            description={t('Programs you apply for appear here with their status.', 'Lalabas dito ang mga programang inapplyan mo at ang kalagayan nito.')}
+            action={<button type="button" className="btn btn-primary" onClick={() => setTab('programs')}>{t('See open programs', 'Tingnan ang bukas na programa')}</button>} />
         ) : (
-          <>
-            {applicationsNotice && (
-              <div className="mb-3 rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-800">
-                {applicationsNotice}
-              </div>
-            )}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {applications.map((a: any) => {
-                const missingRequiredCount = getMissingRequiredDocumentsCount(a)
-                const canRetryRequiredDocs = missingRequiredCount > 0 && a.status !== 'approved'
-                return (
-                  <Card key={a.id}>
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <div className="font-semibold">{a.program?.name || 'Application'}</div>
-                        <div className="text-xs text-gray-600">{a.application_number}</div>
-                      </div>
-                      <StatusBadge status={a.status} />
-                    </div>
-                    {a.status === 'rejected' && a.rejection_reason && (
-                      <div className="mt-2 p-2 bg-red-50 border border-red-200 rounded text-xs text-red-700">
-                        <span className="font-medium">Reason:</span> {a.rejection_reason}
-                      </div>
-                    )}
-                    {canRetryRequiredDocs && (
-                      <div className="mt-2 p-2 bg-amber-50 border border-amber-200 rounded text-xs text-amber-800">
-                        Missing required documents: upload {missingRequiredCount} more document{missingRequiredCount === 1 ? '' : 's'} to continue.
-                      </div>
-                    )}
-                    {canRetryRequiredDocs && (
-                      <div className="mt-2">
-                        <button
-                          type="button"
-                          className="btn btn-secondary w-full"
-                          onClick={() => {
-                            setRetryTarget(a)
-                            setRetryFiles([])
-                            setRetryError(null)
-                            setApplicationsNotice(null)
-                          }}
-                        >
-                          Add the required document(s)
-                        </button>
-                      </div>
-                    )}
-                    {a.disbursement_status && <div className="text-xs text-gray-600 mt-2">Disbursement: {a.disbursement_status}</div>}
-                  </Card>
-                )
-              })}
-            </div>
-          </>
+          <ul className="divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 bg-white">
+            {applications.map((a) => {
+              const docs = requiredDocs(a.program)
+              const uploaded = toStringArray(a.supporting_documents)
+              const missing = Math.max(0, docs.length - uploaded.length)
+              const status = statusInfo(a.status, t)
+              return (
+                <li key={a.id} className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center">
+                  <div className="min-w-0 flex-1">
+                    <span className={`pill ${status.cls}`}>{status.label}</span>
+                    <p className="mt-1 font-semibold text-slate-900">{a.program?.name || t('Application', 'Application')}</p>
+                    <p className="text-sm text-slate-600">{[a.application_number, String(a.created_at || '').slice(0, 10)].filter(Boolean).join(' · ')}</p>
+                    {a.status === 'rejected' && a.rejection_reason ? (
+                      <p className="mt-1 text-sm text-red-800">{t('Reason', 'Dahilan')}: {a.rejection_reason}</p>
+                    ) : null}
+                    {missing > 0 && a.status !== 'approved' ? (
+                      <p className="mt-1 text-sm text-amber-900">{t(`${missing} document${missing > 1 ? 's' : ''} still missing.`, `${missing} dokumento pa ang kulang.`)}</p>
+                    ) : null}
+                  </div>
+                  {missing > 0 && a.status !== 'approved' ? (
+                    <button type="button" className="btn btn-primary" onClick={() => { setNotice(null); setCompleting(a) }}>
+                      {t('Upload missing documents', 'I-upload ang kulang')}
+                    </button>
+                  ) : null}
+                </li>
+              )
+            })}
+          </ul>
         )
-      )}
-        </>
-      )}
+      ) : null}
 
-      <Modal isOpen={open} onClose={() => { setOpen(false); setSelected(null); setResult(null); setStep(1); setUploadedFiles([]); setEligibilityCheck(null); setPendingApplicationId(null) }} title={selected ? `Apply: ${selected.name}` : 'Apply'}>
-        <Stepper steps={["Eligibility Check","Additional Info","Documents & Submit"]} current={step} />
-        {step === 1 && (
-          <div className="space-y-4">
+      <Modal open={!!viewing} onOpenChange={(o) => { if (!o) setViewing(null) }} title={viewing?.name} description={viewing ? typeLabel(viewing.program_type, t) : undefined}
+        footer={viewing ? <ModalActions><button type="button" className="btn btn-secondary" onClick={() => setViewing(null)}>{t('Close', 'Isara')}</button>{applyButton(viewing, '')}</ModalActions> : undefined}>
+        {viewing ? (
+          <div className="space-y-4 text-sm">
+            {viewing.image_path || viewing.image_url ? (
+              <SafeImage src={mediaUrl(viewing.image_path || viewing.image_url)} alt="" className="max-h-[28rem] w-full rounded-lg border border-slate-200 bg-slate-50 [&>img]:object-contain" />
+            ) : null}
+            <p className="whitespace-pre-wrap break-words text-slate-700">{viewing.description || viewing.summary}</p>
             <div>
-              <h3 className="text-sm font-semibold mb-3">Automatic Eligibility Verification</h3>
-              
-              {eligibilityCheck && !eligibilityCheck.hasTags ? (
-                <div className="p-4 bg-blue-50 border border-blue-200 rounded-lg">
-                  <div className="flex items-center gap-2 mb-2">
-                    <CheckCircle2 className="w-5 h-5 text-blue-600" />
-                    <div className="text-sm font-medium text-blue-800">Open to All Applicants</div>
-                  </div>
-                  <p className="text-xs text-blue-700">This program has no eligibility restrictions. All applicants are welcome to apply.</p>
-                </div>
-              ) : (
-                <>
-                  <p className="text-xs text-gray-600 mb-4">We've automatically checked your profile against the program requirements:</p>
-                  
-                  <div className="space-y-3">
-                    {/* Age Requirement */}
-                    {eligibilityCheck?.age.required && (
-                      <div className={`p-3 rounded-lg border ${eligibilityCheck.age.passed ? 'bg-green-50 border-green-200' : 'bg-red-50 border-red-200'}`}>
-                        <div className="flex items-start gap-2">
-                          {eligibilityCheck.age.passed ? (
-                            <CheckCircle2 className="w-5 h-5 text-green-600 mt-0.5 flex-shrink-0" />
-                          ) : (
-                            <XCircle className="w-5 h-5 text-red-600 mt-0.5 flex-shrink-0" />
-                          )}
-                          <div className="flex-1">
-                            <div className="text-sm font-medium mb-1">Age Requirement</div>
-                            <div className={`text-sm ${eligibilityCheck.age.passed ? 'text-green-700' : 'text-red-700'}`}>
-                              {eligibilityCheck.age.message}
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Location Requirement */}
-                    {eligibilityCheck?.location.required && (
-                      <div className={`p-3 rounded-lg border ${eligibilityCheck.location.passed ? 'bg-green-50 border-green-200' : 'bg-red-50 border-red-200'}`}>
-                        <div className="flex items-start gap-2">
-                          {eligibilityCheck.location.passed ? (
-                            <CheckCircle2 className="w-5 h-5 text-green-600 mt-0.5 flex-shrink-0" />
-                          ) : (
-                            <XCircle className="w-5 h-5 text-red-600 mt-0.5 flex-shrink-0" />
-                          )}
-                          <div className="flex-1">
-                            <div className="text-sm font-medium mb-1">Location Requirement</div>
-                            <div className={`text-sm ${eligibilityCheck.location.passed ? 'text-green-700' : 'text-red-700'}`}>
-                              {eligibilityCheck.location.message}
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Error message if not eligible */}
-                  {eligibilityCheck && !eligibilityCheck.overall && (
-                    <div className="mt-4 p-3 bg-red-50 border border-red-200 rounded-lg">
-                      <div className="text-sm font-medium text-red-800 mb-1">Not Eligible</div>
-                      <div className="text-xs text-red-700">
-                        You do not meet the required eligibility criteria for this program. Please review the requirements above.
-                      </div>
-                    </div>
-                  )}
-                </>
-              )}
+              <h3 className="font-semibold text-slate-900">{t('Who can apply', 'Sino ang puwedeng mag-apply')}</h3>
+              <p className="text-slate-700">{whoCanApply(viewing, t)}</p>
             </div>
-
-            <div className="flex justify-end pt-2">
-              <button 
-                className="btn btn-primary inline-flex items-center gap-2" 
-                onClick={() => setStep(2)}
-                disabled={eligibilityCheck ? !eligibilityCheck.overall : false}
-              >
-                <span>Continue</span>
-                <ArrowRight className="w-4 h-4" aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-        )}
-        {step === 2 && (
-          <div className="space-y-4">
-            {eligibilityCheck && !eligibilityCheck.hasTags ? (
-              // Case A: Program has NO eligibility tags - require explanation letter
-              <>
-                <div>
-                  <h3 className="text-sm font-semibold mb-3">Application Letter</h3>
-                  <p className="text-xs text-gray-600 mb-4">Please submit a short letter explaining why you are applying for this program. This will be reviewed by the administrator.</p>
-                  
-                  <div>
-                    <label className="block text-sm font-medium mb-1">Explanation Letter <span className="text-red-500">*</span></label>
-                    <textarea 
-                      className="input-field" 
-                      rows={6} 
-                      placeholder="Please explain why you are applying for this program and how it will benefit you..."
-                      value={additionalEligibilityData.explanation_letter || ''}
-                      onChange={(e) => setAdditionalEligibilityData({ ...additionalEligibilityData, explanation_letter: e.target.value })} 
-                      required
-                    />
-                    <p className="text-xs text-gray-500 mt-1">This letter is required and will be reviewed by administrators.</p>
-                  </div>
-                </div>
-
-                <div className="flex justify-between pt-2">
-                  <button className="btn btn-secondary inline-flex items-center gap-2" onClick={() => setStep(1)}>
-                    <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-                    <span>Back</span>
-                  </button>
-                  <button 
-                    className="btn btn-primary inline-flex items-center gap-2" 
-                    onClick={() => setStep(3)}
-                    disabled={!additionalEligibilityData.explanation_letter || !additionalEligibilityData.explanation_letter.trim()}
-                  >
-                    <span>Continue</span>
-                    <ArrowRight className="w-4 h-4" aria-hidden="true" />
-                  </button>
-                </div>
-              </>
-            ) : (
-              // Case B: Program HAS eligibility tags - additional eligibility inputs
-              <>
-                <div>
-                  <h3 className="text-sm font-semibold mb-3">Additional Information</h3>
-                  <p className="text-xs text-gray-600 mb-4">Please provide any additional information to support your application:</p>
-
-                  {/* Additional Information */}
-                  <div>
-                    <label className="block text-sm font-medium mb-1">Additional Information (Optional)</label>
-                    <textarea 
-                      className="input-field" 
-                      rows={4} 
-                      placeholder="Share any additional details to support your application" 
-                      value={additionalEligibilityData.notes || ''}
-                      onChange={(e) => setAdditionalEligibilityData({ ...additionalEligibilityData, notes: e.target.value })} 
-                    />
-                  </div>
-                </div>
-
-                <div className="flex justify-between pt-2">
-                  <button className="btn btn-secondary inline-flex items-center gap-2" onClick={() => setStep(1)}>
-                    <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-                    <span>Back</span>
-                  </button>
-                  <button 
-                    className="btn btn-primary inline-flex items-center gap-2" 
-                    onClick={() => setStep(3)}
-                  >
-                    <span>Continue</span>
-                    <ArrowRight className="w-4 h-4" aria-hidden="true" />
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-        )}
-        {step === 3 && (
-          <div className="space-y-4">
             <div>
-              <h3 className="text-sm font-semibold mb-3">Documents & Submission</h3>
-              
-              {/* Required Documents */}
-              {selectedRequiredDocuments.length > 0 && (
-                <div className="mb-4">
-                  <label className="block text-sm font-medium mb-2">Required Documents <span className="text-red-500">*</span></label>
-                  <div className="bg-gray-50 rounded-lg p-3 mb-3">
-                    <p className="text-xs text-gray-600 mb-2">Please upload the following documents:</p>
-                    <ul className="list-disc list-inside text-sm text-gray-700 space-y-1">
-                      {selectedRequiredDocuments.map((req: string, i: number) => (
-                        <li key={i}>{req}</li>
-                      ))}
-                    </ul>
-                  </div>
-                  <FileUploader
-                    accept="image/*,.pdf"
-                    multiple={true}
-                    maxSizeMb={10}
-                    onFiles={(files) => {
-                      setUploadedFiles((previous) => {
-                        const merged = [...previous]
-                        files.forEach((file) => {
-                          const exists = merged.some(
-                            (item) =>
-                              item.name === file.name &&
-                              item.size === file.size &&
-                              item.lastModified === file.lastModified
-                          )
-                          if (!exists) merged.push(file)
-                        })
-                        return merged
-                      })
-                    }}
-                    label="Upload Documents"
-                  />
-                  {uploadedFiles.length > 0 && (
-                    <div className="mt-2 text-sm text-gray-700">
-                      <p className="font-medium mb-1">Uploaded ({uploadedFiles.length}):</p>
-                      <ul className="list-disc list-inside space-y-1">
-                        {uploadedFiles.map((file, i) => (
-                          <li key={i} className="text-xs">{file.name}</li>
-                        ))}
-                      </ul>
-                      <button
-                        type="button"
-                        className="mt-2 text-xs text-ocean-700 underline"
-                        onClick={() => setUploadedFiles([])}
-                      >
-                        Clear selected files
-                      </button>
-                    </div>
-                  )}
-                  {selectedHasIncompleteRequiredDocs && pendingApplicationId === null && (
-                    <p className="text-xs text-rose-600 mt-2">
-                      Please upload {selectedMissingRequiredCount} more required document{selectedMissingRequiredCount === 1 ? '' : 's'} before submitting.
-                    </p>
-                  )}
-                </div>
-              )}
-
-              {/* Application Summary */}
-              <div className="rounded-lg border p-3 text-sm space-y-2 mb-4">
-                <div className="font-medium mb-2">Application Summary</div>
-                <div><span className="font-medium">Program:</span> {selected?.name}</div>
-                {additionalEligibilityData.notes && (
-                  <div><span className="font-medium">Additional Information:</span> {additionalEligibilityData.notes}</div>
-                )}
-                {uploadedFiles.length > 0 && (
-                  <div>
-                    <span className="font-medium">Documents:</span> {uploadedFiles.length} file(s) ready to upload
-                  </div>
-                )}
-              </div>
-              {pendingApplicationId !== null && (
-                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                  Your application was created, but document upload did not complete. Re-upload your documents and submit again to finish.
-                </div>
-              )}
+              <h3 className="font-semibold text-slate-900">{t('Documents to upload', 'Mga dokumentong ia-upload')}</h3>
+              {requiredDocs(viewing).length ? (
+                <ol className="list-decimal pl-5 text-slate-700">{requiredDocs(viewing).map((d) => <li key={d}>{d}</li>)}</ol>
+              ) : <p className="text-slate-700">{t('None', 'Wala')}</p>}
             </div>
-
-            <div className="flex items-center justify-between pt-2">
-              <button className="btn btn-secondary inline-flex items-center gap-2" onClick={() => setStep(2)}>
-                <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-                <span>Back</span>
-              </button>
-              <button 
-                className="btn btn-primary" 
-                disabled={
-                  applying ||
-                  (pendingApplicationId === null && selectedHasIncompleteRequiredDocs) ||
-                  (pendingApplicationId !== null && uploadedFiles.length === 0) ||
-                  !eligibilityCheck?.overall
-                }
-                onClick={async () => {
-                  if (submitInFlightRef.current) return
-                  submitInFlightRef.current = true
-                  setApplying(true)
-                  try {
-                    if (pendingApplicationId === null && selectedHasIncompleteRequiredDocs) {
-                      throw new Error(`Please upload all required documents before submitting. Missing ${selectedMissingRequiredCount} document${selectedMissingRequiredCount === 1 ? '' : 's'}.`)
-                    }
-
-                    let app: any = null
-                    if (pendingApplicationId) {
-                      app = { id: pendingApplicationId }
-                    } else {
-                      // Create application with eligibility data (API will validate eligibility)
-                      const res = await benefitsApi.createApplication({
-                        program_id: selected!.id,
-                        application_data: {
-                          ...additionalEligibilityData,
-                          eligibility_verified: true
-                        }
-                      })
-                      app = res?.data?.application
-                    }
-                     
-                    // Upload documents if any
-                    if (uploadedFiles.length > 0 && app?.id) {
-                      const appId = Number(app.id)
-                      if (!appId) {
-                        throw new Error('Application was created but missing ID for document upload.')
-                      }
-                      setUploadingDocs(true)
-                      try {
-                        const formData = new FormData()
-                        uploadedFiles.forEach(file => formData.append('file', file))
-                        await benefitsApi.uploadDocs(appId, formData)
-                      } catch (e: any) {
-                        setPendingApplicationId(appId)
-                        const uploadErr = e?.response?.data?.error || e?.message || 'Document upload failed'
-                        throw new Error(`Application created, but document upload failed. Please retry upload now. ${uploadErr}`)
-                      } finally {
-                        setUploadingDocs(false)
-                      }
-                    }
-
-                    setPendingApplicationId(null)
-                    setResult(app)
-                    // Refresh applications list after successful submission
-                    refetchApplications()
-                    // Invalidate programs cache to reflect any slot/capacity changes
-                    invalidateMultiple([CACHE_KEYS.BENEFITS_PROGRAMS])
-                  } catch (e: any) {
-                    if (e?.response?.status === 409) {
-                      await refetchApplications()
-                      const existingNo = e?.response?.data?.application?.application_number
-                      setResult({
-                        error: existingNo
-                          ? `You already submitted an application for this program (Application No. ${existingNo}).`
-                          : (e?.response?.data?.error || 'You already submitted an application for this program.'),
-                      })
-                      return
-                    }
-                    const errorMsg = e?.response?.data?.error || e?.message || 'Failed to submit application'
-                    setResult({ error: errorMsg })
-                    // Don't close modal on error so user can fix issues
-                  } finally {
-                    setApplying(false)
-                    submitInFlightRef.current = false
-                  }
-                }}
-              >
-                {applying ? (uploadingDocs ? 'Uploading documents...' : 'Submitting...') : 'Submit Application'}
-              </button>
-            </div>
-            {result && result.error && (
-              <div className="mt-3 rounded-lg border p-3 text-sm bg-red-50 border-red-200 text-red-800">
-                <div className="font-medium mb-1">Submission Failed</div>
-                <div>{result.error}</div>
-              </div>
-            )}
-            {result && result.application_number && (
-              <div className="mt-3 rounded-lg border p-3 text-sm flex items-center justify-between bg-green-50 border-green-200">
-                <div>
-                  Submitted • Application No.: <span className="font-medium">{result.application_number}</span>
-                </div>
-                <StatusBadge status={result.status} />
-              </div>
-            )}
           </div>
-        )}
+        ) : null}
       </Modal>
 
-      <Modal
-        isOpen={!!retryTarget}
-        onClose={closeRetryModal}
-        title="Complete Required Documents"
-      >
-        <div className="space-y-4">
-          <div className="text-sm">
-            <div><span className="font-medium">Program:</span> {retryTarget?.program?.name || 'Application'}</div>
-            <div className="text-xs text-gray-600 mt-1">Application No.: {retryTarget?.application_number}</div>
-          </div>
+      <ApplyDialog
+        program={applyingTo}
+        user={user}
+        labels={pickerLabels}
+        onClose={() => setApplyingTo(null)}
+        onDone={async (message) => {
+          setApplyingTo(null)
+          setNotice(message)
+          setTab('applications')
+          await refetchApplications()
+          invalidateMultiple([CACHE_KEYS.BENEFITS_PROGRAMS])
+        }}
+      />
 
-          <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
-            <div className="text-xs text-gray-700 mb-2">
-              Required documents ({getRequirementsArray((retryTarget?.program || null) as Program | null).length})
-            </div>
-            <ul className="list-disc list-inside text-sm text-gray-700 space-y-1">
-              {getRequirementsArray((retryTarget?.program || null) as Program | null).map((item, idx) => (
-                <li key={idx}>{item}</li>
+      <CompleteDocsDialog
+        application={completing}
+        labels={pickerLabels}
+        onClose={() => setCompleting(null)}
+        onDone={async (message) => {
+          setCompleting(null)
+          setNotice(message)
+          await refetchApplications()
+        }}
+      />
+    </div>
+  )
+}
+
+/** One upload slot per required document, in the order the office listed them. */
+function DocumentSlots({ docs, files, setFiles, labels, disabled, offset = 0 }: {
+  docs: string[]
+  files: MediaItem[][]
+  setFiles: (next: MediaItem[][]) => void
+  labels: ReturnType<typeof usePickerLabels>
+  disabled?: boolean
+  offset?: number
+}) {
+  const { t } = useLang()
+  return (
+    <ol className="space-y-4">
+      {docs.map((doc, i) => (
+        <li key={`${doc}-${i}`}>
+          <MediaPicker
+            items={files[i] || []}
+            onChange={(items) => { const next = files.slice(); next[i] = items; setFiles(next) }}
+            max={1}
+            accept="image/jpeg,image/png,image/webp,application/pdf"
+            label={`${offset + i + 1}. ${doc}`}
+            hint={t('Photo or PDF, up to 10 MB.', 'Larawan o PDF, hanggang 10 MB.')}
+            labels={{ ...labels, addOne: t('Add file', 'Magdagdag ng file') }}
+            disabled={disabled}
+          />
+        </li>
+      ))}
+    </ol>
+  )
+}
+
+function ApplyDialog({ program, user, labels, onClose, onDone }: {
+  program: Program | null
+  user: any
+  labels: ReturnType<typeof usePickerLabels>
+  onClose: () => void
+  onDone: (message: string) => void | Promise<void>
+}) {
+  const { t } = useLang()
+  const [profile, setProfile] = useState<any>(null)
+  const [files, setFiles] = useState<MediaItem[][]>([])
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [createdId, setCreatedId] = useState<number | null>(null)
+  const docs = requiredDocs(program)
+
+  useEffect(() => {
+    if (!program) return
+    setFiles(docs.map(() => []))
+    setNote('')
+    setError(null)
+    setCreatedId(null)
+    authApi.getProfile().then((res: any) => setProfile(res?.data || res)).catch(() => setProfile(user))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [program?.id])
+
+  if (!program) return <Modal open={false} onOpenChange={() => undefined} />
+
+  const person = profile || user || {}
+  const c = parseCriteria(program.eligibility_criteria)
+  const checks: { ok: boolean; text: string }[] = []
+  const min = c ? (c.age_min ?? (typeof c.age === 'number' ? c.age : null)) : null
+  if (min != null) {
+    const age = ageOf(person.date_of_birth)
+    const ok = age != null && age >= min && (!c?.age_max || age <= c.age_max)
+    checks.push({
+      ok,
+      text: age == null
+        ? t('Your birth date is missing from your profile.', 'Walang petsa ng kapanganakan sa iyong profile.')
+        : t(`You are ${age}; this program is for ages ${min}${c?.age_max ? ` to ${c.age_max}` : ' and up'}.`, `Ikaw ay ${age}; para sa edad ${min}${c?.age_max ? ` hanggang ${c.age_max}` : ' pataas'} ang programang ito.`),
+    })
+  }
+  if (c?.location_required === true) {
+    const ok = !!person.municipality_id && (!program.municipality_id || Number(person.municipality_id) === Number(program.municipality_id))
+    checks.push({ ok, text: ok ? t('You are registered in this town.', 'Nakarehistro ka sa bayang ito.') : t('You are not registered in this town.', 'Hindi ka nakarehistro sa bayang ito.') })
+  }
+  const eligible = checks.every((x) => x.ok)
+  const allFiles = files.every((slot) => slot.length === 1)
+  const canSubmit = eligible && allFiles && !busy
+
+  const close = () => {
+    if (busy) return
+    files.forEach(releaseMedia)
+    onClose()
+  }
+
+  const submit = async () => {
+    if (!canSubmit) return
+    setBusy(true)
+    setError(null)
+    let appId = createdId
+    try {
+      if (!appId) {
+        const res = await benefitsApi.createApplication({ program_id: program.id, application_data: { notes: note.trim() || undefined, eligibility_verified: true } })
+        appId = Number(res?.data?.application?.id)
+        if (!appId) throw new Error(t('The application was not created.', 'Hindi nagawa ang application.'))
+        setCreatedId(appId)
+      }
+      if (docs.length) {
+        const form = new FormData()
+        files.forEach((slot) => { if (slot[0]?.kind === 'new') form.append('file', slot[0].file) })
+        await benefitsApi.uploadDocs(appId, form)
+      }
+      files.forEach(releaseMedia)
+      await onDone(t('Application sent. The office will review it; you will get an email when it is decided.', 'Naipadala ang application. Susuriin ito ng opisina; makakatanggap ka ng email kapag may desisyon na.'))
+    } catch (e: any) {
+      if (e?.response?.status === 409) {
+        await onDone(t('You already applied for this program.', 'Nag-apply ka na sa programang ito.'))
+        return
+      }
+      const msg = e?.response?.data?.error || e?.message || t('Could not send the application.', 'Hindi naipadala ang application.')
+      setError(appId
+        ? t(`Your application was saved but the files did not upload: ${msg} Press Send again to retry the upload.`, `Na-save ang application pero hindi na-upload ang mga file: ${msg} Pindutin muli ang Ipadala.`)
+        : msg)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Modal open onOpenChange={(o) => { if (!o) close() }} busy={busy} size="lg"
+      title={t(`Apply: ${program.name}`, `Mag-apply: ${program.name}`)}
+      description={t('Check that you qualify, add the documents, and send.', 'Tiyaking kwalipikado ka, idagdag ang mga dokumento, at ipadala.')}
+      footer={
+        <ModalActions>
+          <button type="button" className="btn btn-secondary" onClick={close} disabled={busy}>{t('Cancel', 'Kanselahin')}</button>
+          <button type="button" className="btn btn-primary" onClick={submit} disabled={!canSubmit}>{busy ? t('Sending...', 'Ipinapadala...') : t('Send application', 'Ipadala ang application')}</button>
+        </ModalActions>
+      }>
+      <div className="space-y-6 text-sm">
+        <section>
+          <h3 className="mb-2 font-semibold text-slate-900">{t('1. Do you qualify?', '1. Kwalipikado ka ba?')}</h3>
+          {checks.length === 0 ? (
+            <p className="flex items-center gap-2 text-emerald-800"><CheckCircle2 className="h-4 w-4" aria-hidden="true" />{t('Open to every verified resident.', 'Bukas sa lahat ng beripikadong residente.')}</p>
+          ) : (
+            <ul className="space-y-1.5">
+              {checks.map((check) => (
+                <li key={check.text} className={`flex items-start gap-2 ${check.ok ? 'text-emerald-800' : 'text-red-800'}`}>
+                  {check.ok ? <CheckCircle2 className="mt-0.5 h-4 w-4 flex-shrink-0" aria-hidden="true" /> : <XCircle className="mt-0.5 h-4 w-4 flex-shrink-0" aria-hidden="true" />}
+                  {check.text}
+                </li>
               ))}
             </ul>
-          </div>
-
-          <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-            Currently uploaded: {getSupportingDocumentsArray(retryTarget).length} • Missing: {getMissingRequiredDocumentsCount(retryTarget)}
-          </div>
-
-          <FileUploader
-            accept="image/*,.pdf"
-            multiple={true}
-            maxSizeMb={10}
-            onFiles={(files) => {
-              setRetryFiles((previous) => {
-                const merged = [...previous]
-                files.forEach((file) => {
-                  const exists = merged.some(
-                    (item) =>
-                      item.name === file.name &&
-                      item.size === file.size &&
-                      item.lastModified === file.lastModified
-                  )
-                  if (!exists) merged.push(file)
-                })
-                return merged
-              })
-            }}
-            label="Upload Additional Documents"
-          />
-
-          {retryFiles.length > 0 && (
-            <div className="text-sm text-gray-700">
-              <p className="font-medium mb-1">Selected for upload ({retryFiles.length}):</p>
-              <ul className="list-disc list-inside space-y-1">
-                {retryFiles.map((file, i) => (
-                  <li key={i} className="text-xs">{file.name}</li>
-                ))}
-              </ul>
-              <button
-                type="button"
-                className="mt-2 text-xs text-ocean-700 underline"
-                onClick={() => setRetryFiles([])}
-              >
-                Clear selected files
-              </button>
-            </div>
           )}
+          {!eligible ? <p className="mt-2 text-slate-600">{t('You cannot apply for this program. Ask the municipal hall if you think this is wrong.', 'Hindi ka puwedeng mag-apply. Magtanong sa munisipyo kung sa tingin mo ay mali ito.')}</p> : null}
+        </section>
 
-          {retryError && (
-            <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">
-              {retryError}
-            </div>
-          )}
+        {eligible ? (
+          <>
+            <section>
+              <h3 className="mb-2 font-semibold text-slate-900">{t('2. Documents', '2. Mga dokumento')}</h3>
+              {docs.length ? (
+                <DocumentSlots docs={docs} files={files} setFiles={setFiles} labels={labels} disabled={busy} />
+              ) : <p className="text-slate-600">{t('No documents needed.', 'Walang kailangang dokumento.')}</p>}
+            </section>
+            <section>
+              <label htmlFor="apply-note" className="mb-1 block font-semibold text-slate-900">{t('3. Note to the office (optional)', '3. Mensahe sa opisina (opsyonal)')}</label>
+              <textarea id="apply-note" rows={3} className="input-field resize-y" value={note} onChange={(e) => setNote(e.target.value)} maxLength={1000} />
+            </section>
+          </>
+        ) : null}
 
-          <div className="flex items-center justify-end gap-2">
-            <button type="button" className="btn btn-secondary" onClick={closeRetryModal} disabled={retrySubmitting}>
-              Cancel
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={retrySubmitting || retryFiles.length === 0}
-              onClick={submitRetryDocuments}
-            >
-              {retrySubmitting ? 'Submitting...' : (String(retryTarget?.status || '').toLowerCase() === 'rejected' ? 'Upload and Resubmit' : 'Upload Documents')}
-            </button>
-          </div>
-        </div>
-      </Modal>
-    </div>
+        {error ? <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-red-800">{error}</p> : null}
+      </div>
+    </Modal>
+  )
+}
+
+function CompleteDocsDialog({ application, labels, onClose, onDone }: {
+  application: any | null
+  labels: ReturnType<typeof usePickerLabels>
+  onClose: () => void
+  onDone: (message: string) => void | Promise<void>
+}) {
+  const { t } = useLang()
+  const docs = requiredDocs(application?.program)
+  const uploadedCount = toStringArray(application?.supporting_documents).length
+  const missing = docs.slice(uploadedCount)
+  const [files, setFiles] = useState<MediaItem[][]>([])
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!application) return
+    setFiles(missing.map(() => []))
+    setError(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [application?.id])
+
+  if (!application) return <Modal open={false} onOpenChange={() => undefined} />
+
+  const close = () => { if (!busy) { files.forEach(releaseMedia); onClose() } }
+  const ready = files.length > 0 && files.every((slot) => slot.length === 1)
+
+  const submit = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      const form = new FormData()
+      files.forEach((slot) => { if (slot[0]?.kind === 'new') form.append('file', slot[0].file) })
+      await benefitsApi.uploadDocs(Number(application.id), form)
+      if (String(application.status).toLowerCase() === 'rejected') await benefitsApi.resubmitApplication(Number(application.id))
+      files.forEach(releaseMedia)
+      await onDone(String(application.status).toLowerCase() === 'rejected'
+        ? t('Documents uploaded and your application was sent again for review.', 'Na-upload ang mga dokumento at muling ipinadala ang application.')
+        : t('Documents uploaded.', 'Na-upload ang mga dokumento.'))
+    } catch (e: any) {
+      setError(e?.response?.data?.error || e?.message || t('Upload failed.', 'Hindi na-upload.'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Modal open onOpenChange={(o) => { if (!o) close() }} busy={busy}
+      title={t('Upload missing documents', 'I-upload ang kulang na dokumento')}
+      description={[application.program?.name, application.application_number].filter(Boolean).join(' · ')}
+      footer={
+        <ModalActions>
+          <button type="button" className="btn btn-secondary" onClick={close} disabled={busy}>{t('Cancel', 'Kanselahin')}</button>
+          <button type="button" className="btn btn-primary" onClick={submit} disabled={busy || !ready}>{busy ? t('Uploading...', 'Ina-upload...') : t('Upload', 'I-upload')}</button>
+        </ModalActions>
+      }>
+      <div className="space-y-4 text-sm">
+        <DocumentSlots docs={missing} files={files} setFiles={setFiles} labels={labels} disabled={busy} offset={uploadedCount} />
+        {error ? <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-red-800">{error}</p> : null}
+      </div>
+    </Modal>
   )
 }

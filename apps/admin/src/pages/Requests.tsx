@@ -4,7 +4,7 @@ import { adminApi, handleApiError, documentsAdminApi, showToast, auditAdminApi }
 import { useCachedFetch } from '../lib/useCachedFetch'
 import { CACHE_KEYS, invalidateMultiple } from '../lib/dataStore'
 import { ClipboardList, Hourglass, Cog, CheckCircle, PartyPopper, Smartphone, Package as PackageIcon, Search, ShieldCheck, Ban, Printer, QrCode } from 'lucide-react'
-import { EmptyState } from '@munlink/ui'
+import { EmptyState, Modal, ModalActions, SkeletonList } from '@munlink/ui'
 import { useAdminStore } from '../lib/store'
 
 type Status = 'all' | 'pending' | 'barangay_processing' | 'barangay_approved' | 'barangay_rejected' | 'approved' | 'processing' | 'ready' | 'completed' | 'picked_up' | 'rejected'
@@ -49,10 +49,12 @@ const getPaymentMeta = (request: any) => {
   const officeStatus = String(request.office_payment_status || '').toLowerCase()
   const settledByBackend = Boolean(request.is_payment_settled)
   const isPaid = settledByBackend || paymentStatus === 'paid' || !!request.paid_at || manualStatus === 'approved' || officeStatus === 'verified'
-  const waived = paymentStatus === 'waived' || feeDue <= 0
-  if (waived) {
+  if (feeDue <= 0) {
+    return { label: 'No fee', badgeClass: 'bg-slate-100 text-slate-700', settled: true, required: false }
+  }
+  if (paymentStatus === 'waived') {
     return {
-      label: 'No Payment Required',
+      label: 'Fee waived',
       badgeClass: 'bg-slate-100 text-slate-700',
       settled: true,
       required: false,
@@ -137,7 +139,7 @@ export default function Requests() {
   const { data: requestsData, loading } = useCachedFetch(
     CACHE_KEYS.DOCUMENT_REQUESTS,
     fetchRequests,
-    { dependencies: [statusQuery, query], staleTime: 2 * 60 * 1000 }
+    { dependencies: [statusQuery, query], staleTime: 60 * 1000, refreshInterval: 60 * 1000 }
   )
 
   // Process requests data
@@ -311,7 +313,7 @@ export default function Requests() {
     })
   }
 
-  
+
 
   const handleViewPdf = async (row: any) => {
     try {
@@ -1091,250 +1093,250 @@ export default function Requests() {
           })}
         </div>
       </div>
-      {/* Reject Modal */}
-      {rejectForId !== null && (
-        <div className="fixed inset-0 z-[60] flex items-start md:items-center justify-center pt-20 md:pt-0 overflow-y-auto" role="dialog" aria-modal="true" onKeyDown={(e) => { if (e.key === 'Escape') setRejectForId(null) }}>
-          <div className="absolute inset-0 bg-black/40" onClick={() => setRejectForId(null)} />
-          <div className="relative bg-white w-[92%] max-w-md max-h-[90vh] overflow-y-auto rounded-lg shadow-md border p-5 pb-24 sm:pb-5 my-auto" tabIndex={-1} autoFocus>
-            <h3 className="text-lg font-semibold mb-2">Reject Request</h3>
-            <p className="text-sm text-neutral-700 mb-3">Provide a reason to inform the resident.</p>
-            <label htmlFor="reject-reason" className="block text-sm font-medium mb-1">Reason</label>
-            <textarea id="reject-reason" name="reject_reason" className="w-full border border-neutral-300 rounded-md p-2 text-sm" rows={4} value={rejectReason} onChange={(e)=> setRejectReason(e.target.value)} placeholder="e.g., Missing required details" />
-            <div className="mt-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2">
-              <button className="px-4 py-2 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-neutral-800 text-sm" onClick={() => setRejectForId(null)}>Cancel</button>
-              <button className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-sm disabled:opacity-60" disabled={!rejectReason || isActionLoading('reject', rejectForId)} onClick={submitReject}>
-                {isActionLoading('reject', rejectForId) ? 'Rejecting…' : 'Reject'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-      {/* Manual Payment Reject Modal */}
-      {paymentRejectForId !== null && (
-        <div className="fixed inset-0 z-[60] flex items-start md:items-center justify-center pt-20 md:pt-0 overflow-y-auto" role="dialog" aria-modal="true" onKeyDown={(e) => { if (e.key === 'Escape') setPaymentRejectForId(null) }}>
-          <div className="absolute inset-0 bg-black/40" onClick={() => setPaymentRejectForId(null)} />
-          <div className="relative bg-white w-[92%] max-w-md max-h-[90vh] overflow-y-auto rounded-lg shadow-md border p-5 pb-24 sm:pb-5 my-auto" tabIndex={-1} autoFocus>
-            <h3 className="text-lg font-semibold mb-2">Reject Manual Payment</h3>
-            <p className="text-sm text-neutral-700 mb-3">Provide a reason to inform the resident.</p>
-            <label htmlFor="payment-reject-reason" className="block text-sm font-medium mb-1">Reason</label>
-            <textarea id="payment-reject-reason" name="payment_reject_reason" className="w-full border border-neutral-300 rounded-md p-2 text-sm" rows={4} value={paymentRejectNotes} onChange={(e)=> setPaymentRejectNotes(e.target.value)} placeholder="e.g., Proof is unclear or does not match the amount" />
-            <div className="mt-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2">
-              <button className="px-4 py-2 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-neutral-800 text-sm" onClick={() => setPaymentRejectForId(null)}>Cancel</button>
-              <button className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-sm disabled:opacity-60" disabled={!paymentRejectNotes || isActionLoading('reject-payment', paymentRejectForId)} onClick={submitRejectPayment}>
-                {isActionLoading('reject-payment', paymentRejectForId) ? 'Rejecting…' : 'Reject Payment'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-      {/* Review Request Modal */}
-      {reviewFor && (
-        <div className="fixed inset-0 z-[60] flex items-start md:items-center justify-center pt-20 md:pt-0 overflow-y-auto" role="dialog" aria-modal="true" onKeyDown={(e) => { if (e.key === 'Escape') setReviewFor(null) }}>
-          <div className="absolute inset-0 bg-black/40" onClick={() => setReviewFor(null)} />
-          <div className="relative bg-white w-[92%] max-w-2xl max-h-[90vh] overflow-y-auto rounded-lg shadow-md border p-5 my-auto" tabIndex={-1} autoFocus>
-            <h3 className="text-lg font-semibold mb-2">Request Review</h3>
-            {(() => {
-              let residentInput: any = reviewFor.resident_input || {}
-              let editedInput: any = reviewFor.admin_edited_content || {}
-              if (typeof residentInput === 'string') {
-                try { residentInput = JSON.parse(residentInput) } catch { residentInput = {} }
-              }
-              if (typeof editedInput === 'string') {
-                try { editedInput = JSON.parse(editedInput) } catch { editedInput = {} }
-              }
-              const paymentMeta = getPaymentMeta(reviewFor)
-              const docs = normalizeSupportingDocuments(reviewFor.supporting_documents)
-              const residentRemarks = residentInput?.remarks || (typeof reviewFor.additional_notes === 'string' ? reviewFor.additional_notes : '')
-              const residentPurpose = residentInput?.purpose || reviewFor.purpose || '-'
-              const residentCivil = residentInput?.civil_status || reviewFor.civil_status || '-'
-              const residentAge = residentInput?.age ?? '-'
-              const editedPurpose = editedInput?.purpose || '-'
-              const editedRemarks = editedInput?.remarks || '-'
-              const editedCivil = editedInput?.civil_status || '-'
-              const editedAge = editedInput?.age ?? '-'
-              return (
-                <div className="space-y-3 text-sm">
-                  <div className="rounded-lg border border-neutral-200 bg-neutral-50 p-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <div><span className="font-medium">Request:</span> {reviewFor.id}</div>
-                    <div><span className="font-medium">Document:</span> {reviewFor.document}</div>
-                    <div><span className="font-medium">Resident:</span> {reviewFor.resident}</div>
-                    <div><span className="font-medium">Submitted:</span> {reviewFor.submitted || '-'}</div>
-                    <div><span className="font-medium">Status:</span> {String(reviewFor.status || '').replace('_', ' ') || '-'}</div>
-                    <div><span className="font-medium">Delivery:</span> {reviewFor.delivery_method}</div>
-                  </div>
+      <Modal
+        open={rejectForId !== null}
+        onOpenChange={(o) => { if (!o) setRejectForId(null) }}
+        busy={rejectForId !== null && isActionLoading('reject', rejectForId)}
+        size="sm"
+        title="Reject request"
+        description="The resident sees this reason in their request history."
+        footer={
+          <ModalActions>
+            <button type="button" className="btn btn-secondary" onClick={() => setRejectForId(null)}>Cancel</button>
+            <button type="button" className="btn btn-danger" disabled={!rejectReason.trim() || (rejectForId !== null && isActionLoading('reject', rejectForId))} onClick={submitReject}>
+              {rejectForId !== null && isActionLoading('reject', rejectForId) ? 'Rejecting...' : 'Reject request'}
+            </button>
+          </ModalActions>
+        }
+      >
+        <label htmlFor="reject-reason" className="mb-1 block text-sm font-medium text-slate-800">Reason</label>
+        <textarea id="reject-reason" className="input-field resize-y" rows={4} value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} placeholder="e.g. Missing required details" />
+      </Modal>
 
-                  <div className="rounded-lg border border-neutral-200 p-3">
-                    <div className="flex items-center justify-between gap-2 mb-2">
-                      <div className="font-medium">Payment Review</div>
-                      <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${paymentMeta.badgeClass}`}>{paymentMeta.label}</span>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-neutral-700">
-                      <div><span className="font-medium">Fee:</span> PHP {Number(reviewFor.final_fee ?? reviewFor.original_fee ?? 0).toFixed(2)}</div>
-                      <div><span className="font-medium">Method:</span> {reviewFor.payment_method || '-'}</div>
-                      <div><span className="font-medium">Manual:</span> {reviewFor.manual_payment_status || '-'}</div>
-                      <div><span className="font-medium">Office:</span> {reviewFor.office_payment_status || '-'}</div>
-                    </div>
-                  </div>
+      <Modal
+        open={paymentRejectForId !== null}
+        onOpenChange={(o) => { if (!o) setPaymentRejectForId(null) }}
+        busy={paymentRejectForId !== null && isActionLoading('reject-payment', paymentRejectForId)}
+        size="sm"
+        title="Reject payment proof"
+        description="The resident can upload a new receipt after reading your reason."
+        footer={
+          <ModalActions>
+            <button type="button" className="btn btn-secondary" onClick={() => setPaymentRejectForId(null)}>Cancel</button>
+            <button type="button" className="btn btn-danger" disabled={!paymentRejectNotes.trim() || (paymentRejectForId !== null && isActionLoading('reject-payment', paymentRejectForId))} onClick={submitRejectPayment}>
+              {paymentRejectForId !== null && isActionLoading('reject-payment', paymentRejectForId) ? 'Rejecting...' : 'Reject payment'}
+            </button>
+          </ModalActions>
+        }
+      >
+        <label htmlFor="payment-reject-reason" className="mb-1 block text-sm font-medium text-slate-800">Reason</label>
+        <textarea id="payment-reject-reason" className="input-field resize-y" rows={4} value={paymentRejectNotes} onChange={(e) => setPaymentRejectNotes(e.target.value)} placeholder="e.g. The receipt is unclear or the amount does not match" />
+      </Modal>
 
-                  <div className="rounded-lg border border-neutral-200 p-3">
-                    <div className="font-medium mb-2">Resident Submitted Content</div>
-                    <div><span className="font-medium">Purpose:</span> {residentPurpose}</div>
-                    <div><span className="font-medium">Civil Status:</span> {residentCivil}</div>
-                    <div><span className="font-medium">Age:</span> {String(residentAge)}</div>
-                    <div className="mt-1 whitespace-pre-wrap"><span className="font-medium">Remarks:</span> {residentRemarks || '-'}</div>
-                  </div>
+      <Modal
+        open={!!reviewFor}
+        onOpenChange={(o) => { if (!o) setReviewFor(null) }}
+        size="lg"
+        title={reviewFor ? reviewFor.document : 'Request'}
+        description={reviewFor ? [reviewFor.resident, reviewFor.id].filter(Boolean).join(' · ') : undefined}
+        footer={<ModalActions><button type="button" className="btn btn-secondary" onClick={() => setReviewFor(null)}>Close</button></ModalActions>}
+      >
+        {reviewFor ? (() => {
+          const parse = (value: any) => {
+            if (typeof value !== 'string') return value || {}
+            try { return JSON.parse(value) } catch { return {} }
+          }
+          const residentInput: any = parse(reviewFor.resident_input)
+          const editedInput: any = parse(reviewFor.admin_edited_content)
+          const paymentMeta = getPaymentMeta(reviewFor)
+          const docs = normalizeSupportingDocuments(reviewFor.supporting_documents)
+          const fee = Number(reviewFor.final_fee ?? reviewFor.original_fee ?? 0)
+          const submitted = {
+            Purpose: residentInput?.purpose || reviewFor.purpose,
+            'Civil status': residentInput?.civil_status || reviewFor.civil_status,
+            Age: residentInput?.age,
+            Remarks: residentInput?.remarks || (typeof reviewFor.additional_notes === 'string' ? reviewFor.additional_notes : ''),
+          }
+          const edited = {
+            Purpose: editedInput?.purpose,
+            'Civil status': editedInput?.civil_status,
+            Age: editedInput?.age,
+            Remarks: editedInput?.remarks,
+          }
+          const hasEdits = Object.values(edited).some((v) => v !== undefined && v !== null && String(v).trim() !== '')
+          const show = (v: any) => (v === undefined || v === null || String(v).trim() === '' ? <span className="text-slate-400">Not given</span> : String(v))
+          const statusLabel = String(reviewFor.status || '').replace(/_/g, ' ')
+          return (
+            <div className="space-y-6 text-sm">
+              <dl className="grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-4">
+                <div><dt className="text-slate-500">Status</dt><dd className="font-medium capitalize text-slate-900">{statusLabel || '—'}</dd></div>
+                <div><dt className="text-slate-500">Submitted</dt><dd className="font-medium text-slate-900">{reviewFor.submitted || '—'}</dd></div>
+                <div><dt className="text-slate-500">Release</dt><dd className="font-medium capitalize text-slate-900">{reviewFor.delivery_method === 'digital' ? 'Digital copy' : reviewFor.delivery_method === 'pickup' ? 'Pick up at office' : reviewFor.delivery_method || '—'}</dd></div>
+                <div><dt className="text-slate-500">Fee</dt><dd className="font-medium tabular-nums text-slate-900">{fee > 0 ? `₱${fee.toFixed(2)}` : 'Free'}</dd></div>
+              </dl>
 
-                  <div className="rounded-lg border border-neutral-200 p-3">
-                    <div className="font-medium mb-2">Admin Edited Content</div>
-                    <div><span className="font-medium">Purpose:</span> {editedPurpose}</div>
-                    <div><span className="font-medium">Civil Status:</span> {editedCivil}</div>
-                    <div><span className="font-medium">Age:</span> {String(editedAge)}</div>
-                    <div className="mt-1 whitespace-pre-wrap"><span className="font-medium">Remarks:</span> {editedRemarks}</div>
-                  </div>
-
-                  <div className="rounded-lg border border-neutral-200 p-3">
-                    <div className="font-medium mb-2">Supporting Documents</div>
-                    {docs.length === 0 ? (
-                      <div className="text-neutral-600">No supporting documents uploaded.</div>
-                    ) : (
-                      <div className="space-y-2">
-                        {docs.map((doc, index) => (
-                          <div key={`${reviewFor.request_id}-doc-${index}`} className="flex flex-wrap items-center justify-between gap-2 rounded border border-neutral-200 px-2 py-1.5">
-                            <div className="text-xs text-neutral-700">
-                              <span className="font-medium">#{index + 1}</span>
-                              {doc.requirement ? ` - ${doc.requirement}` : ''}
-                            </div>
-                            <button
-                              className="text-xs px-2 py-1 rounded border border-neutral-300 hover:bg-neutral-50"
-                              onClick={() => handleViewSupportingDocument(reviewFor, index)}
-                              disabled={isActionLoading(`view-support-${index}`, reviewFor.request_id)}
-                            >
-                              {isActionLoading(`view-support-${index}`, reviewFor.request_id) ? 'Opening...' : 'Open File'}
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
+              <section>
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <h3 className="font-semibold text-slate-900">Payment</h3>
+                  <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${paymentMeta.badgeClass}`}>{paymentMeta.label}</span>
                 </div>
-              )
-            })()}
-            <div className="mt-4 flex items-center justify-end">
-              <button className="px-4 py-2 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-neutral-800 text-sm" onClick={() => setReviewFor(null)}>Close</button>
+                {fee > 0 ? (
+                  <dl className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <div><dt className="text-slate-500">Method</dt><dd className="text-slate-900">{reviewFor.payment_method === 'manual_qr' ? 'QR Ph' : reviewFor.payment_method ? String(reviewFor.payment_method).replace(/_/g, ' ') : 'Pay at office'}</dd></div>
+                    <div><dt className="text-slate-500">QR Ph proof</dt><dd className="capitalize text-slate-900">{reviewFor.manual_payment_status ? String(reviewFor.manual_payment_status).replace(/_/g, ' ') : '—'}</dd></div>
+                    <div><dt className="text-slate-500">Office payment</dt><dd className="capitalize text-slate-900">{reviewFor.office_payment_status ? String(reviewFor.office_payment_status).replace(/_/g, ' ') : '—'}</dd></div>
+                  </dl>
+                ) : <p className="text-slate-600">This document has no fee.</p>}
+              </section>
+
+              <section>
+                <h3 className="mb-2 font-semibold text-slate-900">What the resident entered</h3>
+                <dl className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  {(['Purpose', 'Civil status', 'Age'] as const).map((k) => (
+                    <div key={k}><dt className="text-slate-500">{k}</dt><dd className="break-words text-slate-900">{show(submitted[k])}</dd></div>
+                  ))}
+                  <div className="sm:col-span-3"><dt className="text-slate-500">Remarks</dt><dd className="whitespace-pre-wrap break-words text-slate-900">{show(submitted.Remarks)}</dd></div>
+                </dl>
+              </section>
+
+              {hasEdits ? (
+                <section>
+                  <h3 className="mb-2 font-semibold text-slate-900">What the office changed for the document</h3>
+                  <dl className="grid grid-cols-1 gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 sm:grid-cols-3">
+                    {(['Purpose', 'Civil status', 'Age'] as const).map((k) => (
+                      <div key={k}><dt className="text-slate-500">{k}</dt><dd className="break-words text-slate-900">{show(edited[k])}</dd></div>
+                    ))}
+                    <div className="sm:col-span-3"><dt className="text-slate-500">Remarks</dt><dd className="whitespace-pre-wrap break-words text-slate-900">{show(edited.Remarks)}</dd></div>
+                  </dl>
+                </section>
+              ) : null}
+
+              <section>
+                <h3 className="mb-2 font-semibold text-slate-900">Supporting documents</h3>
+                {docs.length === 0 ? (
+                  <p className="text-slate-600">None uploaded.</p>
+                ) : (
+                  <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200">
+                    {docs.map((doc, index) => (
+                      <li key={`${reviewFor.request_id}-doc-${index}`} className="flex items-center justify-between gap-3 px-3 py-2">
+                        <span className="min-w-0 break-words text-slate-800">{index + 1}. {doc.requirement || 'Uploaded file'}</span>
+                        <button type="button" className="btn btn-ghost px-2 text-navy-700" onClick={() => handleViewSupportingDocument(reviewFor, index)} disabled={isActionLoading(`view-support-${index}`, reviewFor.request_id)}>
+                          {isActionLoading(`view-support-${index}`, reviewFor.request_id) ? 'Opening...' : 'Open'}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
             </div>
-          </div>
-        </div>
-      )}
-      {/* Edit Content Modal */}
-      {editFor && (
-        <div className="fixed inset-0 z-[60] flex items-start md:items-center justify-center pt-20 md:pt-0 overflow-y-auto" role="dialog" aria-modal="true" onKeyDown={(e) => { if (e.key === 'Escape') setEditFor(null) }}>
-          <div className="absolute inset-0 bg-black/40" onClick={() => setEditFor(null)} />
-          <div className="relative bg-white w-[92%] max-w-lg max-h-[90vh] overflow-y-auto rounded-lg shadow-md border p-5 pb-24 sm:pb-5 my-auto" tabIndex={-1} autoFocus>
-            <h3 className="text-lg font-semibold mb-2">Edit Request Content</h3>
-            <div className="space-y-3">
-              {(editFor.requestNumber || editFor.resident || editFor.document) && (
-                <div className="rounded-lg border border-neutral-200 bg-neutral-50 p-3 text-xs text-neutral-700">
-                  {editFor.requestNumber && <div><span className="font-medium">Request:</span> {editFor.requestNumber}</div>}
-                  {editFor.resident && <div><span className="font-medium">Resident:</span> {editFor.resident}</div>}
-                  {editFor.document && <div><span className="font-medium">Document:</span> {editFor.document}</div>}
-                </div>
-              )}
+          )
+        })() : null}
+      </Modal>
+
+      <Modal
+        open={!!editFor}
+        onOpenChange={(o) => { if (!o) setEditFor(null) }}
+        busy={savingEditAction !== null}
+        size="md"
+        title="Edit what prints on the document"
+        description={editFor ? [editFor.document, editFor.resident, editFor.requestNumber].filter(Boolean).join(' · ') : undefined}
+        footer={editFor ? (
+          <ModalActions>
+            <button type="button" className="btn btn-secondary" onClick={() => setEditFor(null)} disabled={savingEditAction !== null}>Cancel</button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={savingEditAction !== null}
+              onClick={async () => {
+                try {
+                  setSavingEditAction('save')
+                  await documentsAdminApi.updateContent(editFor.id, { purpose: editFor.purpose || undefined, remarks: editFor.remarks || undefined, civil_status: editFor.civil_status || undefined, age: (editFor.age && !Number.isNaN(Number(editFor.age))) ? Number(editFor.age) : undefined })
+                  await refresh()
+                  setEditFor(null)
+                  showToast('Content saved', 'success')
+                } catch (e: any) {
+                  showToast(handleApiError(e), 'error')
+                } finally {
+                  setSavingEditAction(null)
+                }
+              }}
+            >{savingEditAction === 'save' ? 'Saving...' : 'Save'}</button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={savingEditAction !== null}
+              onClick={async () => {
+                try {
+                  setSavingEditAction('save-generate')
+                  await documentsAdminApi.updateContent(editFor.id, { purpose: editFor.purpose || undefined, remarks: editFor.remarks || undefined, civil_status: editFor.civil_status || undefined, age: (editFor.age && !Number.isNaN(Number(editFor.age))) ? Number(editFor.age) : undefined })
+                  await documentsAdminApi.generatePdf(editFor.id)
+                  await refresh()
+                  const fileRes: any = await documentsAdminApi.downloadPdfBlob(editFor.id)
+                  if (fileRes?.data) openBlobInNewTab(fileRes.data as Blob)
+                  setEditFor(null)
+                  showToast('Saved and generated', 'success')
+                } catch (e: any) {
+                  showToast(handleApiError(e), 'error')
+                } finally {
+                  setSavingEditAction(null)
+                }
+              }}
+            >{savingEditAction === 'save-generate' ? 'Working...' : 'Save and generate PDF'}</button>
+          </ModalActions>
+        ) : undefined}
+      >
+        {editFor ? (
+          <div className="space-y-4">
+            <div>
+              <label htmlFor="edit-purpose" className="mb-1 block text-sm font-medium text-slate-800">Purpose</label>
+              <input id="edit-purpose" className="input-field" value={editFor.purpose} onChange={(e) => setEditFor({ ...editFor, purpose: e.target.value })} />
+            </div>
+            <div>
+              <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                <label htmlFor="edit-remarks" className="block text-sm font-medium text-slate-800">Remarks</label>
+                <button type="button" className="btn btn-ghost px-2 text-navy-700" onClick={() => setEditFor({ ...editFor, remarks: buildFormalRemarks(editFor) })}>
+                  Write formal remarks for me
+                </button>
+              </div>
+              <textarea id="edit-remarks" className="input-field resize-y" rows={5} value={editFor.remarks} onChange={(e) => setEditFor({ ...editFor, remarks: e.target.value })} placeholder="Extra context printed on the document" />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
               <div>
-                <label htmlFor="edit-purpose" className="block text-sm font-medium mb-1">Purpose</label>
-                <input id="edit-purpose" name="edit_purpose" className="w-full border border-neutral-300 rounded-md p-2 text-sm" value={editFor.purpose} onChange={(e)=> setEditFor({ ...editFor, purpose: e.target.value })} />
+                <label htmlFor="edit-civil" className="mb-1 block text-sm font-medium text-slate-800">Civil status</label>
+                <input id="edit-civil" className="input-field" value={editFor.civil_status} onChange={(e) => setEditFor({ ...editFor, civil_status: e.target.value })} placeholder="e.g. single" />
               </div>
               <div>
-                <div className="mb-1 flex items-center justify-between gap-2">
-                  <label htmlFor="edit-remarks" className="block text-sm font-medium">Remarks or Additional Information</label>
-                  <button
-                    type="button"
-                    className="text-xs px-2 py-1 rounded border border-ocean-300 text-ocean-700 hover:bg-ocean-50"
-                    onClick={() => setEditFor({ ...editFor, remarks: buildFormalRemarks(editFor) })}
-                  >
-                    Auto-Generate Formal Remarks
-                  </button>
-                </div>
-                <textarea id="edit-remarks" name="edit_remarks" className="w-full border border-neutral-300 rounded-md p-2 text-sm" rows={4} value={editFor.remarks} onChange={(e)=> setEditFor({ ...editFor, remarks: e.target.value })} placeholder="Provide extra context or clarifications" />
+                <label htmlFor="edit-age" className="mb-1 block text-sm font-medium text-slate-800">Age</label>
+                <input id="edit-age" className="input-field" type="number" min={0} value={editFor.age || ''} onChange={(e) => setEditFor({ ...editFor, age: e.target.value })} />
               </div>
-              <div>
-                <label className="block text-sm font-medium mb-1">Civil Status / Age (optional)</label>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <input id="edit-civil" name="edit_civil_status" className="w-full border border-neutral-300 rounded-md p-2 text-sm" value={editFor.civil_status} onChange={(e)=> setEditFor({ ...editFor, civil_status: e.target.value })} placeholder="e.g., single" />
-                  <input id="edit-age" name="edit_age" className="w-full border border-neutral-300 rounded-md p-2 text-sm" type="number" min={0} value={editFor.age || ''} onChange={(e)=> setEditFor({ ...editFor, age: e.target.value })} placeholder="Age e.g., 22" />
-                </div>
-              </div>
-            </div>
-            <div className="mt-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2">
-              <button className="px-4 py-2 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-neutral-800 text-sm" onClick={() => setEditFor(null)}>Cancel</button>
-              <button
-                className="px-4 py-2 rounded-lg bg-ocean-600 hover:bg-ocean-700 text-white text-sm disabled:opacity-60"
-                disabled={savingEditAction !== null}
-                onClick={async () => {
-                  try {
-                    setSavingEditAction('save')
-                    await documentsAdminApi.updateContent(editFor.id, { purpose: editFor.purpose || undefined, remarks: editFor.remarks || undefined, civil_status: editFor.civil_status || undefined, age: (editFor.age && !Number.isNaN(Number(editFor.age))) ? Number(editFor.age) : undefined })
-                    await refresh()
-                    setEditFor(null)
-                    showToast('Content saved', 'success')
-                  } catch (e: any) {
-                    showToast(handleApiError(e), 'error')
-                  } finally {
-                    setSavingEditAction(null)
-                  }
-                }}
-              >{savingEditAction === 'save' ? 'Saving…' : 'Save'}</button>
-              <button
-                className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm disabled:opacity-60"
-                disabled={savingEditAction !== null}
-                onClick={async () => {
-                  try {
-                    setSavingEditAction('save-generate')
-                    await documentsAdminApi.updateContent(editFor.id, { purpose: editFor.purpose || undefined, remarks: editFor.remarks || undefined, civil_status: editFor.civil_status || undefined, age: (editFor.age && !Number.isNaN(Number(editFor.age))) ? Number(editFor.age) : undefined })
-                    await documentsAdminApi.generatePdf(editFor.id)
-                    await refresh()
-                    const fileRes: any = await documentsAdminApi.downloadPdfBlob(editFor.id)
-                    if (fileRes?.data) openBlobInNewTab(fileRes.data as Blob)
-                    setEditFor(null)
-                    showToast('Saved and generated', 'success')
-                  } catch (e: any) {
-                    showToast(handleApiError(e), 'error')
-                  } finally {
-                    setSavingEditAction(null)
-                  }
-                }}
-              >{savingEditAction === 'save-generate' ? 'Working…' : 'Generate'}</button>
             </div>
           </div>
-        </div>
-      )}
-      {/* History Modal */}
-      {historyFor !== null && (
-        <div className="fixed inset-0 z-[60] flex items-start md:items-center justify-center pt-20 md:pt-0 overflow-y-auto" role="dialog" aria-modal="true" onKeyDown={(e)=> { if (e.key==='Escape') setHistoryFor(null) }}>
-          <div className="absolute inset-0 bg-black/40" onClick={()=> setHistoryFor(null)} />
-          <div className="relative bg-white w-[92%] max-w-lg max-h-[90vh] overflow-y-auto rounded-lg shadow-md border p-5 my-auto" tabIndex={-1} autoFocus>
-            <h3 className="text-lg font-semibold mb-2">Request History</h3>
-            <div className="text-sm text-neutral-600 mb-3">Request ID: {historyFor}</div>
-            {loadingHistory ? (
-              <div className="text-sm">Loading…</div>
-            ) : historyRows.length === 0 ? (
-              <div className="text-sm text-neutral-600">No entries.</div>
-            ) : (
-              <div className="space-y-2 text-sm">
-                {historyRows.map((l, i) => (
-                  <div key={i} className="flex items-start gap-2">
-                    <span className="text-neutral-500 min-w-[11ch]">{String(l.created_at||'').replace('T',' ').slice(0,19)}</span>
-                    <span className="capitalize">{String(l.action||'').replace(/_/g,' ')}</span>
-                    <span className="text-neutral-600">{l.actor_role||'admin'}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-            <div className="mt-4 flex items-center justify-end">
-              <button className="px-4 py-2 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-neutral-800 text-sm" onClick={()=> setHistoryFor(null)}>Close</button>
-            </div>
-          </div>
-        </div>
-      )}
+        ) : null}
+      </Modal>
+
+      <Modal
+        open={historyFor !== null}
+        onOpenChange={(o) => { if (!o) setHistoryFor(null) }}
+        size="sm"
+        title="Request history"
+        description={historyFor !== null ? String(historyFor) : undefined}
+        footer={<ModalActions><button type="button" className="btn btn-secondary" onClick={() => setHistoryFor(null)}>Close</button></ModalActions>}
+      >
+        {loadingHistory ? (
+          <SkeletonList rows={3} avatar={false} label="Loading history" />
+        ) : historyRows.length === 0 ? (
+          <p className="text-sm text-slate-600">No entries yet.</p>
+        ) : (
+          <ol className="space-y-3 border-l border-slate-200 pl-4 text-sm">
+            {historyRows.map((l, i) => (
+              <li key={i}>
+                <p className="font-medium capitalize text-slate-900">{String(l.action || '').replace(/_/g, ' ')}</p>
+                <p className="text-slate-500">{String(l.created_at || '').replace('T', ' ').slice(0, 16)} · {l.actor_role || 'admin'}</p>
+              </li>
+            ))}
+          </ol>
+        )}
+      </Modal>
     </div>
   )
 }

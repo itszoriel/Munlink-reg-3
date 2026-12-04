@@ -13,7 +13,6 @@ This document lists every one of those dependencies and the steps to move them t
 | 1 | Support email and phone shown to the public | `apps/web/src/pages/About.tsx` (support panel), `PrivacyPolicy.tsx` section 10, `TermsOfService.tsx` section 9 | Developer's personal Gmail and mobile | Official office contact (MIS/ICT office or PIO) |
 | 2 | Manual payment QR image | `apps/api/public/payment/paymentQR_fallback.jpg` (committed), path set by `MANUAL_QR_IMAGE_PATH` | Developer's personal bank account (InstaPay QR) | Treasurer's official collection account, or removed |
 | 3 | Manual payment "pay to" number and name | `render.yaml` → `MANUAL_PAY_TO_NUMBER`; `MANUAL_PAY_TO_NAME` (env) | Developer's mobile number | Treasurer's account details |
-| 4 | Card payments | `STRIPE_SECRET_KEY`, `STRIPE_PUBLISHABLE_KEY`, `STRIPE_WEBHOOK_SECRET` (Render env) | Developer's Stripe account | An LGU-approved payment channel (see Phase 2) |
 | 5 | Outgoing email (verification, payment IDs, notices) | `SENDGRID_API_KEY`, `FROM_EMAIL` (Render env) | Developer's SendGrid account and sender | LGU SendGrid (or other provider) with an official sender address on an LGU domain |
 | 6 | Source code | GitHub repository (public), developer's account | Developer | LGU or provincial GitHub organisation (or a private copy) |
 | 7 | Hosting: API, resident site, admin site | Render (free plan), `render.yaml` blueprint | Developer's Render account | LGU hosting account, on a paid plan or government cloud |
@@ -63,7 +62,7 @@ These answers change the rest of the plan, so get them in writing before any tra
 
 - [ ] **Remove the developer's QR first.** Delete `apps/api/public/payment/paymentQR_fallback.jpg` from the repository, or replace it with the treasurer's official QR. If no QR file exists, the manual QR option switches itself off.
 - [ ] Set `MANUAL_PAY_TO_NAME` and `MANUAL_PAY_TO_NUMBER` to the treasurer's account, or remove both. Remove the hard-coded `MANUAL_PAY_TO_NUMBER` value from `render.yaml`.
-- [ ] Remove the Stripe keys. If the LGU picks another online channel, integrate it as new work; it is not a configuration change.
+- [ ] Replace the QR Ph image and `MANUAL_PAY_TO_*` values with the treasurer's official account. If the LGU enrols in LANDBANK Link.BizPortal or another government channel, integrate it as new work.
 - [ ] If the choice is per-municipality collection (decision 2c), make the code change in section 4 first.
 - [ ] Have the treasurer confirm how admins will match payments to official receipts.
 
@@ -89,7 +88,7 @@ These answers change the rest of the plan, so get them in writing before any tra
 - [ ] Rotate every secret in section 1, item 16. Generate the new values on the LGU side.
 - [ ] Remove the developer from GitHub, the host, Supabase, the email provider and the payment accounts, unless the support agreement keeps a limited role.
 - [ ] Shut down or delete the developer's Render services, Supabase project and SendGrid sender.
-- [ ] Revoke the developer's API keys at Stripe, SendGrid and PhilSMS.
+- [ ] Revoke the developer's API keys at SendGrid and PhilSMS.
 - [ ] Check the audit log (`/audit-log` in admin) to confirm the developer's accounts no longer act.
 
 ### Phase 6: Go-live checks

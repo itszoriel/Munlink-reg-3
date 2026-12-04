@@ -380,11 +380,6 @@ export const documentsApi = {
     api.get('/api/documents/calculate-fee', { params }),
   // Payment
   getPaymentConfig: () => api.get('/api/documents/payment-config'),
-  setPaymentMethod: (requestId: number, payment_method: 'stripe' | 'manual_qr') =>
-    api.post(`/api/documents/requests/${requestId}/payment-method`, { payment_method }),
-  createPaymentIntent: (requestId: number) => api.post(`/api/documents/requests/${requestId}/payment-intent`),
-  confirmPayment: (requestId: number, paymentIntentId: string) =>
-    api.post(`/api/documents/requests/${requestId}/confirm-payment`, { payment_intent_id: paymentIntentId }),
   uploadManualPaymentProof: (requestId: number, file: File) => {
     const form = new FormData()
     form.append('file', file)

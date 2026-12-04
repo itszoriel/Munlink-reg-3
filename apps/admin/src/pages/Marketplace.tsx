@@ -3,8 +3,8 @@ import { adminApi, handleApiError, marketplaceApi, mediaUrl, showToast, transact
 import { useAdminStore } from '../lib/store'
 import { useCachedFetch } from '../lib/useCachedFetch'
 import { CACHE_KEYS, invalidateMultiple } from '../lib/dataStore'
-import { ShoppingBag, Hourglass, CheckCircle, XCircle, Store, BadgeDollarSign, Handshake, Gift, Check, X, ChevronLeft, ChevronRight } from 'lucide-react'
-import { EmptyState } from '@munlink/ui'
+import { ShoppingBag, Hourglass, CheckCircle, XCircle, Store, BadgeDollarSign, Handshake, Gift, Check, ChevronLeft, ChevronRight } from 'lucide-react'
+import { EmptyState, Modal, ModalActions, SkeletonTable } from '@munlink/ui'
 import SafeImage from '../components/SafeImage'
 
 export default function Marketplace() {
@@ -22,7 +22,7 @@ export default function Marketplace() {
   const { data: statsData, refetch: refetchStats } = useCachedFetch(
     'marketplace_stats',
     () => marketplaceApi.getMarketplaceStats(),
-    { staleTime: 2 * 60 * 1000 }
+    { staleTime: 60 * 1000, refreshInterval: 2 * 60 * 1000 }
   )
   const stats = (statsData as any)?.data || statsData
 
@@ -179,7 +179,7 @@ export default function Marketplace() {
               </button>
             ))}
           </div>
-          
+
           {/* Status filter and municipality - stack on mobile */}
           <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
             <select
@@ -314,7 +314,7 @@ export default function Marketplace() {
             </select>
           </div>
           {txLoading && txRows.length === 0 ? (
-            <div>Loading...</div>
+            <SkeletonTable rows={5} columns={5} label="Loading transactions" />
           ) : (
             <div className="overflow-auto">
               <table className="w-full text-sm border">
@@ -377,22 +377,55 @@ export default function Marketplace() {
         </div>
       )}
 
-      {reviewItem && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center" role="dialog" aria-modal="true" onKeyDown={(e) => { if (e.key === 'Escape') setReviewItem(null) }}>
-          <div className="absolute inset-0 bg-black/50 " onClick={() => setReviewItem(null)} />
-          <div className="relative bg-white w-full sm:w-[95%] sm:max-w-2xl xl:max-w-3xl max-h-[90vh] overflow-y-auto rounded-t-lg sm:rounded-lg shadow-lg" tabIndex={-1} autoFocus>
-            {/* Header - sticky */}
-            <div className="sticky top-0 z-10 bg-white border-b px-4 py-3 sm:px-6 sm:py-4 flex items-start justify-between gap-3">
-              <div>
-                <h2 className="text-lg sm:text-xl font-semibold">Review Listing</h2>
-                <p className="text-xs text-neutral-600">Ensure this item complies with community guidelines.</p>
-              </div>
-              <button onClick={() => setReviewItem(null)} className="p-2 -mr-2 text-neutral-500 hover:text-neutral-700 hover:bg-neutral-100 rounded-full transition-colors" aria-label="Close">
-                <X className="w-5 h-5" aria-hidden="true" />
-              </button>
-            </div>
-            {/* Content */}
-            <div className="p-4 sm:p-6">
+      <Modal
+        open={!!reviewItem}
+        onOpenChange={(o) => { if (!o) setReviewItem(null) }}
+        busy={decisionLoading !== null}
+        size="lg"
+        title="Review listing"
+        description="Check that the item follows the community rules."
+        footer={reviewItem ? <ModalActions>
+              {reviewItem.status === 'pending' ? (
+                <>
+                  <button disabled={decisionLoading !== null} onClick={async () => {
+                    setDecisionLoading('reject')
+                    try {
+                      await marketplaceApi.rejectItem(reviewItem.id, 'Does not comply')
+                      removeItemFromCache(reviewItem.id)
+                      showToast('Item rejected', 'success')
+                      await refetchStats()
+                      // Invalidate dashboard cache to reflect changes
+                      invalidateMultiple([CACHE_KEYS.DASHBOARD, CACHE_KEYS.PENDING_ITEMS])
+                      setReviewItem(null)
+                    } catch (e: any) {
+                      showToast(handleApiError(e as any), 'error')
+                    } finally {
+                      setDecisionLoading(null)
+                    }
+                  }} className="btn btn-secondary text-red-700">{decisionLoading === 'reject' ? 'Rejecting...' : 'Reject'}</button>
+                  <button disabled={decisionLoading !== null} onClick={async () => {
+                    setDecisionLoading('approve')
+                    try {
+                      await marketplaceApi.approveItem(reviewItem.id)
+                      removeItemFromCache(reviewItem.id)
+                      showToast('Item approved and published', 'success')
+                      await refetchStats()
+                      // Invalidate dashboard cache to reflect changes
+                      invalidateMultiple([CACHE_KEYS.DASHBOARD, CACHE_KEYS.PENDING_ITEMS])
+                      setReviewItem(null)
+                    } catch (e: any) {
+                      showToast(handleApiError(e as any), 'error')
+                    } finally {
+                      setDecisionLoading(null)
+                    }
+                  }} className="btn btn-success">{decisionLoading === 'approve' ? 'Approving...' : 'Approve'}</button>
+                </>
+              ) : (
+                <button onClick={() => setReviewItem(null)} className="btn btn-secondary">Close</button>
+              )}
+</ModalActions> : undefined}
+      >
+        {reviewItem ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-2">
                 <div className="relative aspect-[4/3] bg-neutral-100 rounded-lg overflow-hidden">
@@ -458,73 +491,18 @@ export default function Marketplace() {
                 <p className="font-medium">{reviewItem.posted}</p>
               </div>
             </div>
-            </div>
-            {/* Footer - sticky on mobile */}
-            <div className="sticky bottom-0 z-10 bg-white border-t px-4 py-3 sm:px-6 sm:py-4 flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2">
-              {reviewItem.status === 'pending' ? (
-                <>
-                  <button disabled={decisionLoading !== null} onClick={async () => {
-                    setDecisionLoading('reject')
-                    try {
-                      await marketplaceApi.rejectItem(reviewItem.id, 'Does not comply')
-                      removeItemFromCache(reviewItem.id)
-                      showToast('Item rejected', 'success')
-                      await refetchStats()
-                      // Invalidate dashboard cache to reflect changes
-                      invalidateMultiple([CACHE_KEYS.DASHBOARD, CACHE_KEYS.PENDING_ITEMS])
-                      setReviewItem(null)
-                    } catch (e: any) {
-                      showToast(handleApiError(e as any), 'error')
-                    } finally {
-                      setDecisionLoading(null)
-                    }
-                  }} className="w-full sm:w-auto px-4 py-2.5 bg-red-50 hover:bg-red-100 text-red-600 rounded-lg text-sm font-medium transition-colors">{decisionLoading === 'reject' ? 'Rejecting...' : 'Reject'}</button>
-                  <button disabled={decisionLoading !== null} onClick={async () => {
-                    setDecisionLoading('approve')
-                    try {
-                      await marketplaceApi.approveItem(reviewItem.id)
-                      removeItemFromCache(reviewItem.id)
-                      showToast('Item approved and published', 'success')
-                      await refetchStats()
-                      // Invalidate dashboard cache to reflect changes
-                      invalidateMultiple([CACHE_KEYS.DASHBOARD, CACHE_KEYS.PENDING_ITEMS])
-                      setReviewItem(null)
-                    } catch (e: any) {
-                      showToast(handleApiError(e as any), 'error')
-                    } finally {
-                      setDecisionLoading(null)
-                    }
-                  }} className="w-full sm:w-auto px-4 py-2.5 bg-forest-600 hover:bg-forest-700 text-white rounded-lg text-sm font-medium transition-colors">{decisionLoading === 'approve' ? 'Approving...' : 'Approve'}</button>
-                </>
-              ) : (
-                <button onClick={() => setReviewItem(null)} className="w-full sm:w-auto px-4 py-2.5 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 rounded-lg text-sm font-medium transition-colors">Close</button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-      {selectedTx && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center" onClick={()=>setSelectedTx(null)}>
-          <div className="absolute inset-0 bg-black/50 " />
-          <div className="relative bg-white w-full sm:w-[95%] sm:max-w-4xl max-h-[90vh] overflow-hidden rounded-t-lg sm:rounded-lg shadow-lg flex flex-col" onClick={(e)=>e.stopPropagation()}>
-            {/* Header - sticky */}
-            <div className="flex-shrink-0 px-4 py-3 sm:px-6 sm:py-4 border-b flex items-start justify-between gap-4">
-              <div>
-                <h2 className="text-lg sm:text-xl font-semibold tracking-tight">Transaction #{selectedTx.tx.id}</h2>
-                <div className="mt-1 flex flex-wrap items-center gap-2">
-                  <span className={`px-2.5 py-0.5 rounded-full text-xs font-medium capitalize ${selectedTx.tx.status==='completed'?'bg-emerald-100 text-emerald-700': selectedTx.tx.status==='disputed'?'bg-rose-100 text-rose-700': selectedTx.tx.status==='accepted'?'bg-blue-100 text-blue-700':'bg-neutral-100 text-neutral-700'}`}>{selectedTx.tx.status}</span>
-                  {selectedTx.tx.transaction_type && (
-                    <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-neutral-50 border border-neutral-200 capitalize">{selectedTx.tx.transaction_type}</span>
-                  )}
-                </div>
-              </div>
-              <button className="p-2 -mr-2 rounded-full hover:bg-neutral-100 text-neutral-500 hover:text-neutral-700 transition-colors" onClick={()=>setSelectedTx(null)} aria-label="Close">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Content - scrollable */}
-            <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+        ) : null}
+      </Modal>
+      <Modal
+        open={!!selectedTx}
+        onOpenChange={(o) => { if (!o) setSelectedTx(null) }}
+        size="lg"
+        title={selectedTx ? `Transaction #${selectedTx.tx.id}` : 'Transaction'}
+        description={selectedTx ? [String(selectedTx.tx.status || '').replace(/_/g, ' '), selectedTx.tx.transaction_type].filter(Boolean).join(' · ') : undefined}
+        footer={<ModalActions><button type="button" className="btn btn-secondary" onClick={() => setSelectedTx(null)}>Close</button></ModalActions>}
+      >
+        {selectedTx ? (
+          <div>
             {/* Parties */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-5">
               {[{label:'Buyer', user:selectedTx.tx.buyer, id:selectedTx.tx.buyer_id, hue:'ocean', fallback:selectedTx.tx.buyer_name, photo:selectedTx.tx.buyer?.profile_picture || selectedTx.tx.buyer_profile_picture},{label:'Seller', user:selectedTx.tx.seller, id:selectedTx.tx.seller_id, hue:'sunset', fallback:selectedTx.tx.seller_name, photo:selectedTx.tx.seller?.profile_picture || selectedTx.tx.seller_profile_picture}].map((u,i)=>{
@@ -583,10 +561,9 @@ export default function Marketplace() {
                 {selectedTx.audit?.length ? null : <div className="text-sm text-gray-600">No audit entries.</div>}
               </div>
             </div>
-            </div>
           </div>
-        </div>
-      )}
+        ) : null}
+      </Modal>
     </div>
   )
 }

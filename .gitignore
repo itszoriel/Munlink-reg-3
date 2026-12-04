@@ -77,11 +77,6 @@ pnpm-lock.yaml
 apps/api/tmp/
 instance/
 
-# Downloaded third-party development tools
-public/payment/stripe-cli-*/
-public/payment/stripe-cli-*.zip
-public/payment/stripe-windows-checksums.txt
-
 
 # Terminal Paste Image folder
 .cp-images/

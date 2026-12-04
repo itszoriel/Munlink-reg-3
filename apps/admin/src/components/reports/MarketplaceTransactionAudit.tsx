@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { transactionsAdminApi } from '../../lib/api'
 import { EmptyState } from '@munlink/ui'
+import TransactionAuditDialog from './TransactionAuditDialog'
 
 export default function MarketplaceTransactionAudit() {
   const [rows, setRows] = useState<any[]>([])
@@ -131,28 +132,7 @@ export default function MarketplaceTransactionAudit() {
         </div>
       )}
 
-      {selected && (
-        <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4" onClick={() => setSelected(null)}>
-          <div className="bg-white rounded-lg p-4 w-full max-w-3xl" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between mb-2">
-              <h3 className="font-semibold">Transaction #{selected.tx.id}</h3>
-              <button className="text-sm" onClick={() => setSelected(null)}>Close</button>
-            </div>
-            <div className="text-sm text-gray-700 mb-2">Status: {selected.tx.status}</div>
-            <div className="max-h-[60vh] overflow-auto text-sm">
-              {(selected.audit || []).map((a, i) => (
-                <div key={i} className="flex items-start gap-2 py-1">
-                  <span className="text-gray-500 min-w-[11ch]">{(a.created_at || '').replace('T', ' ').slice(0, 19)}</span>
-                  <span className="font-medium capitalize">{String(a.action || '').replace(/_/g, ' ')}</span>
-                  <span className="text-gray-600">{a.from_status} {'\u2192'} {a.to_status}</span>
-                  {a.notes && <span className="text-gray-700">- {a.notes}</span>}
-                </div>
-              ))}
-              {selected.audit?.length ? null : <div className="text-gray-600">No audit entries.</div>}
-            </div>
-          </div>
-        </div>
-      )}
+      <TransactionAuditDialog selected={selected} onClose={() => setSelected(null)} />
     </div>
   )
 }

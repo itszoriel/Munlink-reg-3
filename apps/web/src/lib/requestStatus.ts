@@ -2,8 +2,11 @@
  * Plain-language request statuses for residents, in English and Filipino.
  *
  * The API uses many internal status values (barangay_processing, ready_for_pickup...).
- * Residents only need four stages, the same ones they know from the hall:
- * received, being processed, ready, released.
+ * Residents see the steps they know from the hall:
+ * - pickup: Received, Being processed, Ready for pickup, Claimed
+ * - digital copy: Received, Being processed, Released. A digital copy is
+ *   released the moment the office marks it ready, and stays downloadable
+ *   after staff close the request, so it has no separate last step.
  */
 export type StageKey = 'received' | 'processing' | 'ready' | 'released'
 
@@ -48,9 +51,41 @@ export function statusInfo(status?: string): StatusInfo {
   }
 }
 
-export function statusLabel(status: string | undefined, lang: 'en' | 'fil') {
+/** Label for a request, worded for how it is delivered. */
+export function statusLabel(status: string | undefined, lang: 'en' | 'fil', digital = false) {
   const info = statusInfo(status)
+  const pick = (en: string, fil: string) => (lang === 'fil' ? fil : en)
+  if (info.stage === 'ready') {
+    return digital ? pick('Released: download it now', 'Nailabas na: i-download na') : pick('Ready for pickup', 'Handa nang kunin')
+  }
+  if (info.stage === 'released') {
+    return digital ? pick('Released', 'Nailabas na') : pick('Claimed', 'Nakuha na')
+  }
   return lang === 'fil' ? info.fil : info.en
+}
+
+/** Steps shown in the progress line for this delivery method. */
+export function stagesFor(digital: boolean): { key: StageKey; en: string; fil: string }[] {
+  if (digital) {
+    return [
+      STAGES[0],
+      STAGES[1],
+      { key: 'released', en: 'Released', fil: 'Nailabas na' },
+    ]
+  }
+  return [
+    STAGES[0],
+    STAGES[1],
+    { key: 'ready', en: 'Ready for pickup', fil: 'Handa nang kunin' },
+    { key: 'released', en: 'Claimed', fil: 'Nakuha na' },
+  ]
+}
+
+/** Index of the step reached for this delivery method, or -1 when stopped. */
+export function stageIndexFor(status: string | undefined, digital: boolean) {
+  const index = stageIndex(status)
+  if (index < 0 || !digital) return index
+  return Math.min(index, 2) // ready and released are the same step for a digital copy
 }
 
 /** Index of the stage reached (0-3), or -1 when the request was stopped. */

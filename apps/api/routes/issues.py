@@ -332,7 +332,7 @@ def upload_issue_file(issue_id: int):
         municipality_slug = municipality.slug if municipality else 'unknown'
 
         # Enforce max 5 attachments per issue
-        existing = issue.attachments or []
+        existing = list(issue.attachments or [])  # copy: in-place edits of a JSON column are not saved
         if len(existing) >= 5:
             return jsonify({'error': 'Maximum attachments reached (5)'}), 400
 

@@ -1,20 +1,27 @@
 /**
- * MunLink Zambales - Announcement Manager Component
- * Component for managing municipality announcements
+ * Announcements for every admin role (municipal, barangay, provincial).
+ *
+ * One list and one editor. The role decides which scopes the editor offers:
+ * barangay admins post to their barangay, municipal admins to their town,
+ * provincial admins anywhere in Zambales. The API enforces the same rules.
  */
-import React, { useState, useEffect, useMemo } from 'react'
-import { createPortal } from 'react-dom'
-import { motion, AnimatePresence } from 'framer-motion'
-import { Plus, ChevronLeft, ChevronRight, Maximize2, X, Megaphone } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { Pin, Plus } from 'lucide-react'
+import {
+  EmptyState, MediaPicker, Modal, ModalActions, RefreshBar, SkeletonList,
+  mediaFromRefs, releaseMedia, resolveMediaRefs, type MediaItem,
+} from '@munlink/ui'
 import { announcementApi, handleApiError, mediaUrl } from '../lib/api'
 import { useCachedFetch } from '../lib/useCachedFetch'
 import { CACHE_KEYS } from '../lib/dataStore'
-import { EmptyState, Modal } from '@munlink/ui'
 import SafeImage from './SafeImage'
 import { useAdminStore } from '../lib/store'
 import { MUNICIPALITIES, getBarangaysByMunicipalityId } from '../lib/locations'
 
-interface Announcement {
+type Scope = 'PROVINCE' | 'MUNICIPALITY' | 'BARANGAY'
+type Status = 'DRAFT' | 'PUBLISHED' | 'ARCHIVED'
+
+export interface Announcement {
   id: number
   title: string
   content: string
@@ -26,1274 +33,496 @@ interface Announcement {
   municipality_id?: number
   barangay_id?: number
   barangay_name?: string
-  scope?: 'PROVINCE' | 'MUNICIPALITY' | 'BARANGAY'
-  status?: 'DRAFT' | 'PUBLISHED' | 'ARCHIVED'
+  scope?: Scope
+  status?: Status
   pinned?: boolean
   pinned_until?: string
   publish_at?: string
   expire_at?: string
   creator_name?: string
+  external_url?: string
   images?: string[]
 }
 
-interface AnnouncementManagerProps {
-  onAnnouncementUpdated?: (announcementId: number) => void
+type Filter = 'all' | 'live' | 'scheduled' | 'draft' | 'archived'
+
+const toInput = (value?: string) => (value ? value.slice(0, 16) : '')
+
+function liveState(a: Announcement): Exclude<Filter, 'all'> {
+  const status = (a.status || (a.is_active ? 'PUBLISHED' : 'DRAFT')).toUpperCase()
+  if (status === 'ARCHIVED') return 'archived'
+  if (status === 'DRAFT') return 'draft'
+  const now = Date.now()
+  if (a.expire_at && new Date(a.expire_at).getTime() <= now) return 'archived'
+  if (a.publish_at && new Date(a.publish_at).getTime() > now) return 'scheduled'
+  return 'live'
 }
 
-export default function AnnouncementManager({ onAnnouncementUpdated }: AnnouncementManagerProps) {
-  const [error, setError] = useState<string | null>(null)
-  const [selectedAnnouncement, setSelectedAnnouncement] = useState<Announcement | null>(null)
-  const [showModal, setShowModal] = useState(false)
-  const [actionLoading, setActionLoading] = useState<number | null>(null)
-  const [showCreateModal, setShowCreateModal] = useState(false)
-  const [fabExpanded, setFabExpanded] = useState(false)
-  const user = useAdminStore((s) => s.user)
-  const staffRole = (user?.role || '').toLowerCase()
-  const staffMunicipalityId = user?.admin_municipality_id
-  const staffBarangayId = ((user as any)?.admin_barangay_id ?? (user as any)?.barangay_id) as number | undefined
-  const allowedScopes = useMemo(() => {
-    if (staffRole === 'barangay_admin') return ['BARANGAY'] as const
-    if (staffRole === 'municipal_admin') return ['MUNICIPALITY'] as const
-    return ['PROVINCE', 'MUNICIPALITY', 'BARANGAY'] as const
-  }, [staffRole])
-  const defaultScope = allowedScopes[0] || 'MUNICIPALITY'
+const STATE_PILL: Record<Exclude<Filter, 'all'>, { label: string; cls: string }> = {
+  live: { label: 'Published', cls: 'pill-success' },
+  scheduled: { label: 'Scheduled', cls: 'pill-ocean' },
+  draft: { label: 'Draft', cls: 'pill-warning' },
+  archived: { label: 'Archived', cls: 'pill-neutral' },
+}
 
-  // Use cached fetch for announcements
-  const { data: announcementsData, loading: announcementsLoading, update: updateCache, refetch } = useCachedFetch(
+const PRIORITY_LABEL: Record<string, string> = { high: 'Urgent', medium: 'Normal', low: 'Low' }
+
+function isPinned(a: Announcement) {
+  if (!a.pinned) return false
+  return a.pinned_until ? new Date(a.pinned_until).getTime() > Date.now() : true
+}
+
+function scopeLabel(a: Announcement) {
+  const scope = (a.scope || 'MUNICIPALITY').toUpperCase()
+  if (scope === 'PROVINCE') return 'All of Zambales'
+  if (scope === 'BARANGAY') return [a.barangay_name || 'Barangay', a.municipality_name].filter(Boolean).join(', ')
+  return a.municipality_name || 'Municipality'
+}
+
+export default function AnnouncementManager({
+  title = 'Announcements',
+  description = 'Post notices residents see on the MunLink site, newest first.',
+  onAnnouncementUpdated,
+}: {
+  title?: string
+  description?: string
+  onAnnouncementUpdated?: (announcementId: number) => void
+}) {
+  const user = useAdminStore((s) => s.user)
+  const role = (user?.role || '').toLowerCase()
+  const staffMunicipalityId = user?.admin_municipality_id as number | undefined
+  const staffBarangayId = ((user as any)?.admin_barangay_id ?? undefined) as number | undefined
+  const allowedScopes: Scope[] = useMemo(() => {
+    if (role === 'barangay_admin') return ['BARANGAY']
+    if (role === 'municipal_admin') return ['MUNICIPALITY']
+    return ['PROVINCE', 'MUNICIPALITY', 'BARANGAY']
+  }, [role])
+
+  const [filter, setFilter] = useState<Filter>('all')
+  const [editing, setEditing] = useState<Announcement | null>(null)
+  const [creating, setCreating] = useState(false)
+  const [busyId, setBusyId] = useState<number | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  const { data, loading, refreshing, error: loadError, refetch } = useCachedFetch(
     CACHE_KEYS.ANNOUNCEMENTS,
     async () => {
       try {
         const response = await announcementApi.getAnnouncements()
-        return (response as any).announcements || []
+        return ((response as any).announcements || []) as Announcement[]
       } catch (err: any) {
-        // Handle 422 errors gracefully - return empty array
-        if (err.response?.status === 422) {
-          return []
-        }
+        if (err?.response?.status === 422) return [] as Announcement[]
         throw err
       }
     },
-    { staleTime: 2 * 60 * 1000 }
+    { staleTime: 60 * 1000, refreshInterval: 2 * 60 * 1000 },
   )
-  
-  const announcements = (announcementsData || []) as Announcement[]
-  const loading = announcementsLoading && announcements.length === 0
-  
-  const removeAnnouncementFromCache = (id: number) => {
-    updateCache((prev: Announcement[]) => 
-      (prev || []).filter((a: Announcement) => a.id !== id)
-    )
-  }
-  
-  const addAnnouncementToCache = (announcement: Announcement) => {
-    updateCache((prev: Announcement[]) => 
-      [announcement, ...(prev || [])]
-    )
-  }
+  const announcements = (data || []) as Announcement[]
 
-  // Handle announcement update
-  const handleUpdateAnnouncement = async (id: number, data: any) => {
+  const counts = useMemo(() => {
+    const c: Record<Filter, number> = { all: announcements.length, live: 0, scheduled: 0, draft: 0, archived: 0 }
+    for (const a of announcements) c[liveState(a)] += 1
+    return c
+  }, [announcements])
+
+  const visible = useMemo(() => {
+    const list = filter === 'all' ? announcements : announcements.filter((a) => liveState(a) === filter)
+    return [...list].sort((a, b) => Number(isPinned(b)) - Number(isPinned(a)))
+  }, [announcements, filter])
+
+  const toggleArchive = async (a: Announcement) => {
+    setBusyId(a.id)
+    setError(null)
     try {
-      setActionLoading(id)
-      await announcementApi.updateAnnouncement(id, data)
-      // Refresh from server to avoid stale image state
+      await announcementApi.updateAnnouncement(a.id, { status: liveState(a) === 'archived' ? 'PUBLISHED' : 'ARCHIVED' } as any)
       await refetch()
-
-      onAnnouncementUpdated?.(id)
-      
-      // Close modal if this was the selected announcement
-      if (selectedAnnouncement?.id === id) {
-        setShowModal(false)
-        setSelectedAnnouncement(null)
-      }
-    } catch (err: any) {
+      onAnnouncementUpdated?.(a.id)
+    } catch (err) {
       setError(handleApiError(err))
     } finally {
-      setActionLoading(null)
+      setBusyId(null)
     }
   }
 
-  // Handle announcement deletion
-  const handleDeleteAnnouncement = async (id: number) => {
-    try {
-      setActionLoading(id)
-      await announcementApi.deleteAnnouncement(id)
-      
-      // Remove announcement from cache
-      removeAnnouncementFromCache(id)
-      onAnnouncementUpdated?.(id)
-      
-      // Close modal
-      setShowModal(false)
-      setSelectedAnnouncement(null)
-    } catch (err: any) {
-      setError(handleApiError(err))
-    } finally {
-      setActionLoading(null)
-    }
-  }
-
-  // Handle announcement creation
-  const handleCreateAnnouncement = async (data: any, files?: File[]) => {
-    try {
-      setActionLoading(-1) // Use -1 for create action
-      const response = await announcementApi.createAnnouncement(data)
-      const created = (response as any).announcement || (response as any).data?.announcement
-      const id = created?.id
-      if (id && files && files.length) {
-        try {
-          await announcementApi.uploadImages(id, files.slice(0, 5))
-        } catch {}
-        // Refresh to get uploaded images
-        await refetch()
-      } else if (created) {
-        // If no files, just add to cache directly
-        addAnnouncementToCache(created)
-      }
-      
-      if (created) {
-        onAnnouncementUpdated?.(created.id)
-      }
-      
-      // Close modal
-      setShowCreateModal(false)
-    } catch (err: any) {
-      setError(handleApiError(err))
-    } finally {
-      setActionLoading(null)
-    }
-  }
-
-  // Open announcement detail modal
-  const openAnnouncementModal = (announcement: Announcement) => {
-    setSelectedAnnouncement(announcement)
-    setShowModal(true)
-  }
-
-  // Get priority color
-  const getPriorityColor = (priority: string) => {
-    switch (priority) {
-      case 'high': return 'bg-red-100 text-red-800'
-      case 'medium': return 'bg-yellow-100 text-yellow-800'
-      case 'low': return 'bg-green-100 text-green-800'
-      default: return 'bg-gray-100 text-gray-800'
-    }
-  }
-
-  const isPinnedActive = (announcement: Announcement) => {
-    if (!announcement.pinned) return false
-    if (announcement.pinned_until) {
-      return new Date(announcement.pinned_until).getTime() > Date.now()
-    }
-    return true
-  }
-
-  const scopeBadgeLabel = (announcement: Announcement) => {
-    const scope = (announcement.scope || 'MUNICIPALITY').toUpperCase()
-    if (scope === 'PROVINCE') return 'Province-wide'
-    if (scope === 'BARANGAY') return announcement.barangay_name || 'Barangay'
-    return announcement.municipality_name || 'Municipality'
-  }
-
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center p-8">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-zambales-green"></div>
-        <span className="ml-2 text-gray-600">Loading announcements...</span>
-      </div>
-    )
-  }
-
-  if (error) {
-    return (
-      <div className="bg-red-50 border border-red-200 rounded-lg p-4">
-        <div className="flex items-center">
-          <div className="text-red-400 mr-3">
-            <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
-              <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" />
-            </svg>
-          </div>
-          <div>
-            <h3 className="text-sm font-medium text-red-800">Error loading announcements</h3>
-            <p className="text-sm text-red-700 mt-1">{error}</p>
-          </div>
-        </div>
-      </div>
-    )
-  }
+  const filters: { value: Filter; label: string }[] = [
+    { value: 'all', label: 'All' },
+    { value: 'live', label: 'Published' },
+    { value: 'scheduled', label: 'Scheduled' },
+    { value: 'draft', label: 'Drafts' },
+    { value: 'archived', label: 'Archived' },
+  ]
 
   return (
-    <>
-      {/* Header */}
-      <div className="flex items-center justify-between mb-6">
-        <h3 className="text-lg font-medium text-gray-900">Announcements</h3>
-        {announcements.length > 0 && (
+    <div className="space-y-5">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div className="min-w-0">
+          <h1 className="text-2xl font-semibold text-slate-900">{title}</h1>
+          <p className="mt-1 text-sm text-slate-600">{description}</p>
+        </div>
+        <button type="button" className="btn btn-primary w-full sm:w-auto" onClick={() => setCreating(true)}>
+          <Plus className="h-4 w-4" aria-hidden="true" />
+          New announcement
+        </button>
+      </div>
+
+      <div className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-0.5" role="group" aria-label="Filter announcements">
+        {filters.map((f) => (
           <button
-            onClick={() => setShowCreateModal(true)}
-            className="hidden sm:flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-zambales-green hover:bg-green-700 rounded-md transition-colors"
+            key={f.value}
+            type="button"
+            aria-pressed={filter === f.value}
+            onClick={() => setFilter(f.value)}
+            className={`inline-flex min-h-[36px] flex-shrink-0 items-center gap-1.5 rounded-md border px-3 text-sm font-medium transition-colors duration-150 ${
+              filter === f.value ? 'border-navy-700 bg-navy-700 text-white' : 'border-slate-300 bg-white text-slate-700 hover:border-slate-400'
+            }`}
           >
-            <Plus className="w-4 h-4" />
-            Create Announcement
+            {f.label}
+            <span className={`rounded px-1.5 text-xs tabular-nums ${filter === f.value ? 'bg-white/20' : 'bg-slate-100 text-slate-600'}`}>{counts[f.value]}</span>
           </button>
-        )}
+        ))}
       </div>
 
-      {/* Announcements List */}
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
-        {announcements.map((announcement) => {
-          const primaryImage = Array.isArray(announcement.images)
-            ? announcement.images.find((img) => typeof img === 'string' && img.trim().length > 0)
-            : undefined
+      {error || loadError ? (
+        <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">{error || loadError}</p>
+      ) : null}
 
-          return (
-            <div key={announcement.id} className="bg-white rounded-lg overflow-hidden border border-gray-200 shadow-sm hover:shadow-lg transition-shadow h-full flex flex-col">
-              <div className="aspect-[16/9] bg-neutral-100">
-                {primaryImage ? (
-                  <SafeImage src={mediaUrl(primaryImage)} alt="Announcement" className="w-full h-full object-cover" fallbackIcon="image" />
-                ) : (
-                  <div className="relative h-full w-full overflow-hidden bg-slate-100">
-                    <div className="absolute -top-10 -right-12 h-36 w-36 rounded-full bg-sky-100/80 blur-2xl" />
-                    <div className="absolute -bottom-10 -left-10 h-32 w-32 rounded-full bg-emerald-100/80 blur-2xl" />
-                    <div className="relative h-full p-4 sm:p-5 flex flex-col justify-between">
-                      <div className="flex items-start justify-between gap-3">
-                        <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wide text-slate-700 shadow-sm">
-                          <Megaphone className="w-3.5 h-3.5 text-emerald-700" />
-                          Text bulletin
-                        </span>
-                        <span className="rounded-full bg-slate-100/80 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-slate-500">
-                          No image
-                        </span>
-                      </div>
-                      <div className="rounded-lg border border-slate-200 bg-white p-3 shadow-sm">
-                        <p className="text-xs font-semibold text-slate-800 line-clamp-2">{announcement.title}</p>
-                        <p className="mt-1 text-[11px] leading-relaxed text-slate-600 line-clamp-3">{announcement.content}</p>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-              <div className="p-5 flex-1 flex flex-col">
-                <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 mb-2">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="px-2 py-1 text-xs font-medium rounded-full bg-blue-100 text-blue-800">{scopeBadgeLabel(announcement)}</span>
-                    <span className={`px-2 py-1 text-xs font-medium rounded-full ${getPriorityColor(announcement.priority)}`}>{announcement.priority.toUpperCase()}</span>
-                    <span className={`px-2 py-1 text-xs font-medium rounded-full ${
-                      (announcement.status || '').toUpperCase() === 'PUBLISHED' ? 'bg-green-100 text-green-800'
-                        : (announcement.status || '').toUpperCase() === 'ARCHIVED' ? 'bg-gray-100 text-gray-700'
-                        : 'bg-yellow-100 text-yellow-800'
-                    }`}>{(announcement.status || (announcement.is_active ? 'PUBLISHED' : 'DRAFT')).toUpperCase()}</span>
-                    {isPinnedActive(announcement) && (
-                      <span className="px-2 py-1 text-xs font-medium rounded-full bg-ocean-100 text-ocean-800">PINNED</span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2 sm:self-start">
-                    <button onClick={() => openAnnouncementModal(announcement)} className="px-3 py-1 text-xs sm:text-sm font-medium text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-md transition-colors">Edit</button>
-                    <button
-                      onClick={() => {
-                        const isActive = announcement.is_active
-                        const nextStatus = isActive ? 'ARCHIVED' : 'PUBLISHED'
-                        handleUpdateAnnouncement(announcement.id, { status: nextStatus })
-                      }}
-                      disabled={actionLoading === announcement.id}
-                      className={`px-3 py-1 text-xs sm:text-sm font-medium rounded-md transition-colors disabled:opacity-50 ${announcement.is_active ? 'text-orange-700 bg-orange-100 hover:bg-orange-200' : 'text-green-700 bg-green-100 hover:bg-green-200'}`}
-                    >
-                      {actionLoading === announcement.id ? 'Updating...' : (announcement.is_active ? 'Archive' : 'Publish')}
-                    </button>
-                  </div>
-                </div>
-                <h3 className="text-base sm:text-lg font-semibold text-gray-900 mb-1 line-clamp-2">{announcement.title}</h3>
-                <p className="text-sm text-gray-600 line-clamp-3 flex-1">{announcement.content}</p>
-                <div className="mt-3 flex items-center gap-3 text-xs text-gray-500">
-                  {announcement.municipality_name && (<span className="truncate">{announcement.municipality_name}</span>)}
-                  {announcement.creator_name && (<span className="truncate">By: {announcement.creator_name}</span>)}
-                  <span className="hidden sm:inline">|</span>
-                  <span>{new Date(announcement.publish_at || announcement.created_at).toLocaleDateString()}</span>
-                </div>
-              </div>
-            </div>
-          )
-        })}
-      </div>
+      <RefreshBar active={refreshing} />
 
-      {announcements.length === 0 && (
+      {loading ? (
+        <SkeletonList rows={4} label="Loading announcements" />
+      ) : visible.length === 0 ? (
         <EmptyState
           icon="announcement"
-          title="No announcements yet"
-          description="Create your first announcement to keep residents informed."
-          action={
-            <button
-              onClick={() => setShowCreateModal(true)}
-              className="px-4 py-2 text-sm font-medium text-white bg-zambales-green hover:bg-green-700 rounded-md transition-colors"
-            >
-              Create Announcement
-            </button>
-          }
+          title={filter === 'all' ? 'No announcements yet' : 'Nothing here'}
+          description={filter === 'all' ? 'Post the first notice for residents.' : 'No announcements match this filter.'}
+          action={filter === 'all'
+            ? <button type="button" className="btn btn-primary" onClick={() => setCreating(true)}>New announcement</button>
+            : <button type="button" className="btn btn-secondary" onClick={() => setFilter('all')}>Show all</button>}
         />
-      )}
-
-      {/* Announcement Detail/Edit Modal */}
-      {showModal && selectedAnnouncement && (
-        <AnnouncementDetailModal
-          announcement={selectedAnnouncement}
-          onClose={() => {
-            setShowModal(false)
-            setSelectedAnnouncement(null)
-          }}
-          onUpdate={handleUpdateAnnouncement}
-          onDelete={handleDeleteAnnouncement}
-          allowedScopes={allowedScopes}
-          staffMunicipalityId={staffMunicipalityId}
-          staffBarangayId={staffBarangayId}
-        />
-      )}
-
-      {/* Create Announcement Modal */}
-      {showCreateModal && (
-        <CreateAnnouncementModal
-          onClose={() => setShowCreateModal(false)}
-          onCreate={handleCreateAnnouncement}
-          loading={actionLoading === -1}
-          allowedScopes={allowedScopes}
-          defaultScope={defaultScope}
-          staffMunicipalityId={staffMunicipalityId}
-          staffBarangayId={staffBarangayId}
-        />
-      )}
-
-      {/* Floating Action Button - positioned above mobile nav, MOBILE ONLY */}
-      {/* HIDDEN only when a modal is open */}
-      {/* Using Portal to render outside parent container */}
-      {createPortal(
-        <>
-          <AnimatePresence>
-            {!showCreateModal && !showModal && (
-              <motion.div
-                className="fixed bottom-20 right-4 z-[9999] sm:hidden fab-mobile"
-                initial={{ opacity: 0, scale: 0.8 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.8 }}
-                transition={{ duration: 0.2 }}
-              >
-                <motion.button
-                  className="relative flex items-center justify-center bg-ocean-gradient text-white shadow-lg hover:shadow-md transition-shadow"
-                  style={{ width: 56, height: 56, borderRadius: 28 }}
-                  onClick={() => {
-                    if (fabExpanded) {
-                      setShowCreateModal(true)
-                      setFabExpanded(false)
-                    } else {
-                      setFabExpanded(true)
-                    }
-                  }}
-                  animate={{
-                    width: fabExpanded ? 180 : 56,
-                    height: 56,
-                    borderRadius: 28,
-                  }}
-                  transition={{
-                    type: "spring",
-                    stiffness: 400,
-                    damping: 25,
-                  }}
-                  whileTap={{ scale: 0.95 }}
+      ) : (
+        <ul className="divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 bg-white">
+          {visible.map((a) => {
+            const state = liveState(a)
+            const cover = (a.images || []).find((img) => typeof img === 'string' && img.trim())
+            return (
+              <li key={a.id} className="flex gap-3 p-3 sm:gap-4 sm:p-4">
+                <button
+                  type="button"
+                  onClick={() => setEditing(a)}
+                  className="relative h-20 w-24 flex-shrink-0 overflow-hidden rounded-md border border-slate-200 bg-slate-100 sm:h-24 sm:w-32"
+                  aria-label={`Edit ${a.title}`}
                 >
-                  <AnimatePresence mode="wait">
-                    {fabExpanded ? (
-                      <motion.div
-                        key="expanded"
-                        className="flex items-center gap-2 px-4"
-                        initial={{ opacity: 0, scale: 0.8 }}
-                        animate={{ opacity: 1, scale: 1 }}
-                        exit={{ opacity: 0, scale: 0.8 }}
-                        transition={{ duration: 0.15 }}
-                      >
-                        <Plus className="w-5 h-5 flex-shrink-0" />
-                        <span className="text-sm font-medium whitespace-nowrap">New Announcement</span>
-                      </motion.div>
-                    ) : (
-                      <motion.div
-                        key="collapsed"
-                        initial={{ opacity: 0, rotate: -90 }}
-                        animate={{ opacity: 1, rotate: 0 }}
-                        exit={{ opacity: 0, rotate: 90 }}
-                        transition={{ duration: 0.15 }}
-                      >
-                        <Plus className="w-6 h-6" />
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
-                </motion.button>
-              </motion.div>
-            )}
-          </AnimatePresence>
-
-          {/* Backdrop to close FAB when clicking outside - MOBILE ONLY */}
-          <AnimatePresence>
-            {fabExpanded && !showCreateModal && (
-              <motion.div
-                className="fixed inset-0 z-[9998] sm:hidden fab-mobile-backdrop"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                onClick={() => setFabExpanded(false)}
-              />
-            )}
-          </AnimatePresence>
-        </>,
-        document.body
+                  {cover ? (
+                    <SafeImage src={mediaUrl(cover)} alt="" className="h-full w-full object-cover" fallbackIcon="image" />
+                  ) : (
+                    <span className="flex h-full w-full items-center justify-center px-2 text-center text-[11px] font-medium text-slate-500">Text only</span>
+                  )}
+                  {(a.images?.length || 0) > 1 ? (
+                    <span className="absolute bottom-1 right-1 rounded bg-slate-900/75 px-1 text-[10px] font-medium text-white tabular-nums">{a.images!.length}</span>
+                  ) : null}
+                </button>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className={`pill ${STATE_PILL[state].cls}`}>{STATE_PILL[state].label}</span>
+                    {a.priority === 'high' ? <span className="pill pill-error">Urgent</span> : null}
+                    {isPinned(a) ? (
+                      <span className="pill pill-neutral"><Pin className="mr-1 h-3 w-3" aria-hidden="true" />Pinned</span>
+                    ) : null}
+                  </div>
+                  <h3 className="mt-1 line-clamp-2 break-words font-semibold text-slate-900">{a.title}</h3>
+                  <p className="mt-0.5 line-clamp-2 text-sm text-slate-600">{a.content}</p>
+                  <p className="mt-1 truncate text-xs text-slate-500">
+                    {[scopeLabel(a), a.creator_name, new Date(a.publish_at || a.created_at).toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' })].filter(Boolean).join(' · ')}
+                  </p>
+                </div>
+                <div className="flex flex-shrink-0 flex-col gap-2 sm:flex-row sm:items-start">
+                  <button type="button" className="btn btn-secondary px-3" onClick={() => setEditing(a)}>Edit</button>
+                  <button type="button" className="btn btn-ghost px-3" disabled={busyId === a.id} onClick={() => toggleArchive(a)}>
+                    {busyId === a.id ? 'Saving...' : state === 'archived' ? 'Restore' : 'Archive'}
+                  </button>
+                </div>
+              </li>
+            )
+          })}
+        </ul>
       )}
-    </>
+
+      <AnnouncementEditor
+        open={creating || !!editing}
+        announcement={editing}
+        allowedScopes={allowedScopes}
+        staffMunicipalityId={staffMunicipalityId}
+        staffBarangayId={staffBarangayId}
+        onClose={() => { setCreating(false); setEditing(null) }}
+        onSaved={async (id) => {
+          setCreating(false)
+          setEditing(null)
+          await refetch()
+          onAnnouncementUpdated?.(id)
+        }}
+      />
+    </div>
   )
 }
 
-// Announcement Detail Modal Component
-interface AnnouncementDetailModalProps {
-  announcement: Announcement
-  onClose: () => void
-  onUpdate: (id: number, data: any) => Promise<void>
-  onDelete: (id: number) => Promise<void>
-  allowedScopes: readonly string[]
+type EditorProps = {
+  open: boolean
+  announcement: Announcement | null
+  allowedScopes: Scope[]
   staffMunicipalityId?: number
   staffBarangayId?: number
+  onClose: () => void
+  onSaved: (id: number) => void | Promise<void>
 }
 
-function AnnouncementDetailModal({ 
-  announcement, 
-  onClose, 
-  onUpdate, 
-  onDelete, 
-  allowedScopes,
-  staffMunicipalityId,
-  staffBarangayId,
-}: AnnouncementDetailModalProps) {
-  const editMode = true
-  const toInputValue = (value?: string) => value ? value.slice(0, 16) : ''
-  const [formData, setFormData] = useState({
-    title: announcement.title,
-    content: announcement.content,
-    priority: announcement.priority,
-    external_url: (announcement as any).external_url || '',
-    scope: (announcement.scope as any) || 'MUNICIPALITY',
-    municipality_id: announcement.municipality_id || staffMunicipalityId,
-    barangay_id: announcement.barangay_id || staffBarangayId,
-    status: (announcement.status as any) || (announcement.is_active ? 'PUBLISHED' : 'DRAFT'),
-    publish_at: toInputValue(announcement.publish_at),
-    expire_at: toInputValue(announcement.expire_at),
-    pinned: !!announcement.pinned,
-    pinned_until: toInputValue(announcement.pinned_until),
+function AnnouncementEditor({ open, announcement, allowedScopes, staffMunicipalityId, staffBarangayId, onClose, onSaved }: EditorProps) {
+  const editing = !!announcement
+  const initial = () => ({
+    title: announcement?.title || '',
+    content: announcement?.content || '',
+    priority: (announcement?.priority || 'medium') as Announcement['priority'],
+    external_url: announcement?.external_url || '',
+    scope: ((announcement?.scope as Scope) || allowedScopes[0] || 'MUNICIPALITY') as Scope,
+    municipality_id: announcement?.municipality_id || staffMunicipalityId || undefined,
+    barangay_id: announcement?.barangay_id || staffBarangayId || undefined,
+    status: ((announcement?.status as Status) || 'PUBLISHED') as Status,
+    publish_at: toInput(announcement?.publish_at),
+    expire_at: toInput(announcement?.expire_at),
+    pinned: !!announcement?.pinned,
+    pinned_until: toInput(announcement?.pinned_until),
   })
-  const selectedMunicipalityId = formData.scope === 'PROVINCE' ? undefined : (formData.municipality_id || staffMunicipalityId)
-  const barangayOptions = selectedMunicipalityId ? getBarangaysByMunicipalityId(selectedMunicipalityId) : []
-  const municipalityLocked = allowedScopes.length === 1 && allowedScopes[0] !== 'PROVINCE'
-  const [uploading, setUploading] = useState(false)
-  const [images, setImages] = useState<string[]>(announcement.images || [])
-  const [pendingFiles, setPendingFiles] = useState<File[]>([])
-  const [currentImageIndex, setCurrentImageIndex] = useState(0)
-  const [lightboxOpen, setLightboxOpen] = useState(false)
+  const [form, setForm] = useState(initial)
+  const [photos, setPhotos] = useState<MediaItem[]>([])
   const [saving, setSaving] = useState(false)
   const [deleting, setDeleting] = useState(false)
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault()
-    void handleSave()
+  const [error, setError] = useState<string | null>(null)
+  const [moreOpen, setMoreOpen] = useState(false)
+
+  useEffect(() => {
+    if (!open) return
+    setForm(initial())
+    setPhotos(mediaFromRefs(announcement?.images, mediaUrl))
+    setError(null)
+    setMoreOpen(!!(announcement?.expire_at || announcement?.pinned || announcement?.external_url))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, announcement])
+
+  const set = <K extends keyof ReturnType<typeof initial>>(key: K, value: ReturnType<typeof initial>[K]) =>
+    setForm((f) => ({ ...f, [key]: value }))
+
+  const municipalityLocked = allowedScopes.length === 1 && allowedScopes[0] !== 'PROVINCE'
+  const municipalityId = form.scope === 'PROVINCE' ? undefined : form.municipality_id
+  const barangays = municipalityId ? getBarangaysByMunicipalityId(municipalityId) : []
+  const canSave = form.title.trim() && form.content.trim()
+    && (form.scope === 'PROVINCE' || !!municipalityId)
+    && (form.scope !== 'BARANGAY' || !!form.barangay_id)
+
+  const close = () => {
+    if (saving || deleting) return
+    releaseMedia(photos)
+    onClose()
   }
 
-  // Clamp index when images array changes
-  useEffect(() => {
-    setCurrentImageIndex((idx) => {
-      if (images.length === 0) return 0
-      return Math.min(Math.max(0, idx), images.length - 1)
-    })
-  }, [images.length])
-
-  useEffect(() => {
-    if (!lightboxOpen) return
-    const handleKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setLightboxOpen(false)
-        return
-      }
-      if (images.length < 2) return
-      if (event.key === 'ArrowLeft') {
-        setCurrentImageIndex((i) => (i - 1 + images.length) % images.length)
-      }
-      if (event.key === 'ArrowRight') {
-        setCurrentImageIndex((i) => (i + 1) % images.length)
-      }
+  const save = async (statusOverride?: Status) => {
+    if (!canSave) return
+    setSaving(true)
+    setError(null)
+    const payload: Record<string, unknown> = {
+      title: form.title.trim(),
+      content: form.content.trim(),
+      priority: form.priority,
+      external_url: form.external_url.trim() || undefined,
+      scope: form.scope,
+      municipality_id: form.scope === 'PROVINCE' ? undefined : municipalityId,
+      barangay_id: form.scope === 'BARANGAY' ? form.barangay_id : undefined,
+      status: statusOverride || form.status,
+      pinned: form.pinned,
     }
-    window.addEventListener('keydown', handleKey)
-    return () => window.removeEventListener('keydown', handleKey)
-  }, [images.length, lightboxOpen])
-
-  const handleSave = async () => {
-    // Upload any staged files first (respecting 5 images max), then persist fields and order
-    let current = images.slice(0, 5)
-    if (pendingFiles.length > 0) {
-      try {
-        setUploading(true)
-        const space = Math.max(0, 5 - current.length)
-        const filesToUpload = pendingFiles.slice(0, space)
-        if (filesToUpload.length) {
-          try {
-            const res = await announcementApi.uploadImages(announcement.id, filesToUpload as any)
-            // Prefer explicit returned paths to preserve local removals and ordering
-            const returnedPaths: string[] = (res as any)?.paths || []
-            if (returnedPaths?.length) {
-              const existingSet = new Set(current)
-              for (const p of returnedPaths) {
-                if (existingSet.has(p)) continue
-                current.push(p)
-                existingSet.add(p)
-                if (current.length >= 5) break
-              }
-            } else {
-              // Fallback: merge using server announcement images if paths missing
-              const updated = (res as any)?.announcement?.images || (res as any)?.images || null
-              if (Array.isArray(updated)) {
-                const set = new Set(current)
-                for (const p of updated) {
-                  if (!set.has(p)) current.push(p)
-                  if (current.length >= 5) break
-                }
-              }
-            }
-          } catch {
-            alert('Failed to upload images. Please try again.')
-          }
-        }
-        setImages(current)
-        setPendingFiles([])
-      } finally {
-        setUploading(false)
-      }
-    }
-    // Persist fields and final image order (including removals/reorders)
-    const payload: any = {
-      ...formData,
-      images: current,
-    }
-    if (payload.scope === 'PROVINCE') {
-      payload.municipality_id = undefined
-      payload.barangay_id = undefined
-    } else if (payload.scope === 'MUNICIPALITY') {
-      payload.barangay_id = undefined
-    }
-    if (!payload.publish_at) delete payload.publish_at
-    if (!payload.expire_at) delete payload.expire_at
-    if (!payload.pinned_until) delete payload.pinned_until
+    if (form.publish_at) payload.publish_at = form.publish_at
+    if (form.expire_at) payload.expire_at = form.expire_at
+    if (form.pinned && form.pinned_until) payload.pinned_until = form.pinned_until
     try {
-      setSaving(true)
-      await onUpdate(announcement.id, payload)
+      let id = announcement?.id
+      if (!id) {
+        const res = await announcementApi.createAnnouncement(payload as any)
+        id = ((res as any).announcement || (res as any).data?.announcement)?.id
+        if (!id) throw new Error('The server did not return the new announcement.')
+      }
+      const upload = async (files: File[]) => ((await announcementApi.uploadImages(id!, files)) as any)?.paths || []
+      // Existing photos the admin removed must go first, or the 5-photo limit
+      // can block the new ones.
+      if (editing) {
+        const kept = photos.flatMap((p) => (p.kind === 'existing' ? [p.ref] : []))
+        await announcementApi.updateAnnouncement(id, { ...payload, images: kept } as any)
+      }
+      const order = await resolveMediaRefs(photos, upload)
+      if (editing || order.length) await announcementApi.updateAnnouncement(id, { images: order } as any)
+      releaseMedia(photos)
+      await onSaved(id)
+    } catch (err) {
+      setError(handleApiError(err))
     } finally {
       setSaving(false)
     }
   }
 
-  const handleDelete = async () => {
-    if (!window.confirm('Are you sure you want to delete this announcement?')) return
+  const remove = async () => {
+    if (!announcement) return
+    if (!window.confirm('Delete this announcement? Residents will no longer see it. This cannot be undone.')) return
+    setDeleting(true)
     try {
-      setDeleting(true)
-      await onDelete(announcement.id)
+      await announcementApi.deleteAnnouncement(announcement.id)
+      await onSaved(announcement.id)
+    } catch (err) {
+      setError(handleApiError(err))
     } finally {
       setDeleting(false)
     }
   }
 
-  return (
-    <>
-      <Modal
-        open
-        onOpenChange={(open) => {
-          if (!open) onClose()
-        }}
-        title={
-          <div>
-            <div className="text-xl font-semibold text-gray-900">Edit Announcement</div>
-            <p className="mt-1 text-sm font-normal text-gray-500">
-              Update the content, scope, schedule, and images for this announcement.
-            </p>
-          </div>
-        }
-        size="lg"
-        footer={
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <button
-              onClick={handleDelete}
-              disabled={deleting}
-              className="px-4 py-2 text-sm font-medium text-red-700 bg-red-100 hover:bg-red-200 disabled:opacity-50 disabled:cursor-not-allowed rounded-md transition-colors"
-            >
-              {deleting ? 'Deleting...' : 'Delete'}
-            </button>
-
-            <div className="flex flex-col-reverse gap-2 sm:flex-row">
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-md transition-colors"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                form="edit-announcement-form"
-                disabled={saving || uploading || (editMode && (!formData.title.trim() || !formData.content.trim()))}
-                className="px-4 py-2 text-sm font-medium text-white bg-zambales-green hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-md transition-colors"
-              >
-                {(saving || uploading) ? 'Saving...' : 'Save Changes'}
-              </button>
-            </div>
-          </div>
-        }
-      >
-        <form id="edit-announcement-form" onSubmit={handleSubmit} className="space-y-4">
-          <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600">
-            Review the announcement details below, then save your changes when you are ready.
-          </div>
-            {/* Images */}
-            <div>
-              <label htmlFor="ann-images" className="block text-sm font-medium text-gray-700 mb-1">Images</label>
-              {images.length > 0 && (
-                <div className="space-y-2">
-                  <div className="relative w-full aspect-[16/9] bg-neutral-100 rounded mb-1 overflow-hidden">
-                    <img src={mediaUrl(images[currentImageIndex]) || undefined} alt="Preview" className="w-full h-full object-contain" />
-                    {images.length > 1 && (
-                      <>
-                        <button
-                          type="button"
-                          aria-label="Previous image"
-                          className="absolute left-2 top-1/2 -translate-y-1/2 bg-white hover:bg-white rounded-full p-2 z-10 shadow"
-                          onClick={() => setCurrentImageIndex((i) => (i - 1 + images.length) % images.length)}
-                        >
-                          <ChevronLeft className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label="Next image"
-                          className="absolute right-2 top-1/2 -translate-y-1/2 bg-white hover:bg-white rounded-full p-2 z-10 shadow"
-                          onClick={() => setCurrentImageIndex((i) => (i + 1) % images.length)}
-                        >
-                          <ChevronRight className="w-4 h-4" />
-                        </button>
-                      </>
-                    )}
-                    <div className="absolute bottom-2 right-2 px-2 py-1 rounded-full bg-black/60 text-white text-xs">
-                      {currentImageIndex + 1} / {images.length}
-                    </div>
-                    <button
-                      type="button"
-                      aria-label="Open full size"
-                      className="absolute top-2 right-2 bg-white hover:bg-white rounded-full p-2 shadow"
-                      onClick={() => setLightboxOpen(true)}
-                    >
-                      <Maximize2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                  <div className="flex gap-2 overflow-x-auto pb-1">
-                    {images.map((img, idx) => (
-                      <div
-                        key={`${img}-${idx}`}
-                        role="button"
-                        tabIndex={0}
-                        className={`relative h-16 w-20 rounded border overflow-hidden cursor-pointer ${idx === currentImageIndex ? 'ring-2 ring-ocean-500' : 'ring-1 ring-gray-200'}`}
-                        onClick={() => setCurrentImageIndex(idx)}
-                        onKeyDown={(event) => {
-                          if (event.key === 'Enter' || event.key === ' ') {
-                            event.preventDefault()
-                            setCurrentImageIndex(idx)
-                          }
-                        }}
-                      >
-                        <img src={mediaUrl(img) || undefined} alt={`Image ${idx + 1}`} className="w-full h-full object-cover" />
-                        <span className="absolute bottom-1 left-1 rounded bg-black/60 text-white text-[10px] px-1.5 py-0.5">{idx + 1}</span>
-                        <span className="sr-only">Select image {idx + 1}</span>
-                        <button
-                          type="button"
-                          aria-label="Remove image"
-                          className="absolute -top-1 -right-1 bg-white border rounded-full p-1 shadow"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            setImages((prev) => prev.filter((_, i) => i !== idx))
-                          }}
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-              <input id="ann-images" name="announcement_images" type="file" accept="image/*" multiple onChange={(e) => {
-                const files = Array.from(e.target.files || [])
-                if (files.length === 0) return
-                const space = Math.max(0, 5 - images.length)
-                setPendingFiles((prev) => [...prev, ...files].slice(0, space))
-                try { (e.target as HTMLInputElement).value = '' } catch {}
-              }} disabled={uploading || images.length >= 5} />
-              {pendingFiles.length > 0 && (
-                <div className="mt-2">
-                  <div className="grid grid-cols-3 gap-2 mb-1">
-                    {pendingFiles.map((f, i) => (
-                      <div key={`${f.name}-${i}`} className="relative">
-                        <img src={URL.createObjectURL(f)} alt={f.name} className="w-full h-20 object-cover rounded border" />
-                        <button type="button" className="absolute -top-2 -right-2 bg-white border rounded-full p-1" aria-label="Remove pending image" onClick={() => setPendingFiles((prev) => prev.filter((_, idx) => idx !== i))}>
-                          <X className="w-3 h-3" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                  <p className="text-xs text-gray-500">These will upload on Save. Max 5 images total.</p>
-                </div>
-              )}
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Title</label>
-              {editMode ? (
-                <input
-                  name="announcement_title"
-                  id="announcement-title"
-                  type="text"
-                  value={formData.title}
-                  onChange={(e) => setFormData(prev => ({ ...prev, title: e.target.value }))}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-zambales-green"
-                />
-              ) : (
-                <p className="text-gray-900">{announcement.title}</p>
-              )}
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Content</label>
-              {editMode ? (
-                <textarea
-                  name="announcement_content"
-                  id="announcement-content"
-                  value={formData.content}
-                  onChange={(e) => setFormData(prev => ({ ...prev, content: e.target.value }))}
-                  rows={6}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-zambales-green"
-                />
-              ) : (
-                <p className="text-gray-900 whitespace-pre-wrap">{announcement.content}</p>
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Scope</label>
-                <select
-                  value={formData.scope}
-                  onChange={(e) => {
-                    const next = e.target.value as 'PROVINCE' | 'MUNICIPALITY' | 'BARANGAY'
-                    setFormData(prev => ({
-                      ...prev,
-                      scope: next,
-                      municipality_id: next === 'PROVINCE' ? undefined : (prev.municipality_id || staffMunicipalityId),
-                      barangay_id: next === 'BARANGAY' ? (prev.barangay_id || staffBarangayId) : undefined,
-                    }))
-                  }}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-zambales-green"
-                >
-                  {(['PROVINCE', 'MUNICIPALITY', 'BARANGAY'] as const).map((s) => (
-                    <option key={s} value={s} disabled={!allowedScopes.includes(s)}>{s.charAt(0) + s.slice(1).toLowerCase()}</option>
-                  ))}
-                </select>
-              </div>
-              {formData.scope !== 'PROVINCE' && (
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Municipality</label>
-                  <select
-                    value={selectedMunicipalityId || ''}
-                    onChange={(e) => {
-                      const nextId = Number(e.target.value) || undefined
-                      setFormData(prev => ({ ...prev, municipality_id: nextId }))
-                    }}
-                    disabled={municipalityLocked}
-                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-zambales-green"
-                  >
-                    <option value="">Select municipality</option>
-                    {MUNICIPALITIES.map((m) => (
-                      <option key={m.id} value={m.id}>{m.name}</option>
-                    ))}
-                  </select>
-                </div>
-              )}
-              {formData.scope === 'BARANGAY' && (
-                <div className="md:col-span-2">
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Barangay</label>
-                  <select
-                    value={formData.barangay_id || ''}
-                    onChange={(e) => setFormData(prev => ({ ...prev, barangay_id: Number(e.target.value) || undefined }))}
-                    disabled={allowedScopes.length === 1 && allowedScopes[0] === 'BARANGAY' && !!staffBarangayId}
-                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-zambales-green"
-                  >
-                    <option value="">Select barangay</option>
-                    {barangayOptions.map((b) => (
-                      <option key={b.id} value={b.id}>{b.name}</option>
-                    ))}
-                  </select>
-                </div>
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Priority</label>
-                {editMode ? (
-                  <select
-                    name="announcement_priority"
-                    id="announcement-priority"
-                    value={formData.priority}
-                    onChange={(e) => setFormData(prev => ({ ...prev, priority: e.target.value as 'high' | 'medium' | 'low' }))}
-                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-zambales-green"
-                  >
-                    <option value="low">Low</option>
-                    <option value="medium">Medium</option>
-                    <option value="high">High</option>
-                  </select>
-                ) : (
-                  <span className={`px-2 py-1 text-xs font-medium rounded-full ${getPriorityColor(announcement.priority)}`}>
-                    {announcement.priority.toUpperCase()}
-                  </span>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Status</label>
-                {editMode ? (
-                  <select
-                    value={formData.status}
-                    onChange={(e) => setFormData(prev => ({ ...prev, status: e.target.value as any }))}
-                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-zambales-green"
-                  >
-                    <option value="PUBLISHED">Published</option>
-                    <option value="DRAFT">Draft</option>
-                    <option value="ARCHIVED">Archived</option>
-                  </select>
-                ) : (
-                  <span className="px-2 py-1 text-xs font-medium rounded-full bg-gray-100 text-gray-800">{(announcement.status || 'DRAFT').toUpperCase()}</span>
-                )}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Publish at</label>
-                <input
-                  type="datetime-local"
-                  value={formData.publish_at || ''}
-                  onChange={(e) => setFormData(prev => ({ ...prev, publish_at: e.target.value }))}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-zambales-green"
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Expire at (optional)</label>
-                <input
-                  type="datetime-local"
-                  value={formData.expire_at || ''}
-                  onChange={(e) => setFormData(prev => ({ ...prev, expire_at: e.target.value }))}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-zambales-green"
-                />
-              </div>
-              <div className="flex items-center gap-2">
-                <input
-                  id="announcement-pin"
-                  type="checkbox"
-                  checked={formData.pinned}
-                  onChange={(e) => setFormData(prev => ({ ...prev, pinned: e.target.checked }))}
-                  className="h-4 w-4 rounded border-gray-300 text-zambales-green focus:ring-zambales-green"
-                />
-                <label htmlFor="announcement-pin" className="text-sm text-gray-700">Pin announcement</label>
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Pinned until (optional)</label>
-                <input
-                  type="datetime-local"
-                  value={formData.pinned_until || ''}
-                  onChange={(e) => setFormData(prev => ({ ...prev, pinned_until: e.target.value }))}
-                  disabled={!formData.pinned}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-zambales-green disabled:bg-gray-100"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">More details link (optional)</label>
-              {editMode ? (
-                <input
-                  type="url"
-                  inputMode="url"
-                  placeholder="https://domain.com/..."
-                    value={formData.external_url}
-                    onChange={(e) => setFormData(prev => ({ ...prev, external_url: e.target.value }))}
-                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-zambales-green"
-                  />
-                ) : (
-                  (formData.external_url ? (
-                    <a href={formData.external_url} target="_blank" rel="noopener noreferrer" className="text-ocean-700 hover:underline break-all">Open link</a>
-                  ) : (
-                    <span className="text-gray-500">No link</span>
-                  ))
-                )}
-            </div>
-
-            <div className="text-sm text-gray-500">
-              <p>Created: {new Date(announcement.created_at).toLocaleString()}</p>
-              <p>Updated: {new Date(announcement.updated_at).toLocaleString()}</p>
-            </div>
-        </form>
-      </Modal>
-        {lightboxOpen && images.length > 0 && (
-          <div
-            className="fixed inset-0 z-[1100] bg-black/80 flex items-center justify-center p-4"
-            role="dialog"
-            aria-modal="true"
-            onClick={() => setLightboxOpen(false)}
-          >
-            <div className="relative w-full max-w-5xl aspect-[16/10] bg-black/40 rounded-lg overflow-hidden" onClick={(e) => e.stopPropagation()}>
-              <img
-                src={mediaUrl(images[currentImageIndex]) || undefined}
-                alt={`Announcement image ${currentImageIndex + 1}`}
-                className="w-full h-full object-contain"
-              />
-              {images.length > 1 && (
-                <>
-                  <button
-                    type="button"
-                    aria-label="Previous image"
-                    className="absolute left-3 top-1/2 -translate-y-1/2 bg-white hover:bg-white rounded-full p-2 shadow"
-                    onClick={() => setCurrentImageIndex((i) => (i - 1 + images.length) % images.length)}
-                  >
-                    <ChevronLeft className="w-5 h-5" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Next image"
-                    className="absolute right-3 top-1/2 -translate-y-1/2 bg-white hover:bg-white rounded-full p-2 shadow"
-                    onClick={() => setCurrentImageIndex((i) => (i + 1) % images.length)}
-                  >
-                    <ChevronRight className="w-5 h-5" />
-                  </button>
-                </>
-              )}
-              <div className="absolute bottom-3 right-3 px-2 py-1 rounded-full bg-black/60 text-white text-xs">
-                {currentImageIndex + 1} / {images.length}
-              </div>
-              <button
-                type="button"
-                aria-label="Close"
-                className="absolute top-3 right-3 bg-white hover:bg-white rounded-full p-2 shadow"
-                onClick={() => setLightboxOpen(false)}
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        )}
-    </>
-  )
-}
-
-// Create Announcement Modal Component
-interface CreateAnnouncementModalProps {
-  onClose: () => void
-  onCreate: (data: any, files?: File[]) => void
-  loading: boolean
-  allowedScopes: readonly string[]
-  defaultScope: string
-  staffMunicipalityId?: number
-  staffBarangayId?: number
-}
-
-function CreateAnnouncementModal({ onClose, onCreate, loading, allowedScopes, defaultScope, staffMunicipalityId, staffBarangayId }: CreateAnnouncementModalProps) {
-  const [formData, setFormData] = useState({
-    title: '',
-    content: '',
-    priority: 'medium' as 'high' | 'medium' | 'low',
-    external_url: '',
-    scope: (defaultScope as any) || 'MUNICIPALITY',
-    municipality_id: defaultScope === 'MUNICIPALITY' ? staffMunicipalityId : undefined,
-    barangay_id: defaultScope === 'BARANGAY' ? staffBarangayId : undefined,
-    status: 'PUBLISHED' as 'PUBLISHED' | 'DRAFT' | 'ARCHIVED',
-    publish_at: '',
-    expire_at: '',
-    pinned: false,
-    pinned_until: '',
-  })
-  const selectedMunicipalityId = formData.scope === 'PROVINCE' ? undefined : (formData.municipality_id || staffMunicipalityId)
-  const barangayOptions = selectedMunicipalityId ? getBarangaysByMunicipalityId(selectedMunicipalityId) : []
-  const municipalityLocked = allowedScopes.length === 1 && allowedScopes[0] !== 'PROVINCE'
-  const [files, setFiles] = useState<File[]>([])
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault()
-    if (formData.title.trim() && formData.content.trim()) {
-      const payload: any = {
-        ...formData,
-      }
-      if (payload.scope === 'PROVINCE') {
-        payload.municipality_id = undefined
-        payload.barangay_id = undefined
-      } else if (payload.scope === 'MUNICIPALITY') {
-        payload.barangay_id = undefined
-      }
-      if (!payload.publish_at) delete payload.publish_at
-      if (!payload.expire_at) delete payload.expire_at
-      if (!payload.pinned_until) delete payload.pinned_until
-      onCreate(payload, files)
-    }
-  }
+  const busy = saving || deleting
 
   return (
     <Modal
-      open
-      onOpenChange={(open) => {
-        if (!open) onClose()
-      }}
-      title={
-        <div>
-          <div className="text-xl font-semibold text-gray-900">Create Announcement</div>
-          <p className="mt-1 text-sm font-normal text-gray-500">
-            Add the announcement details below and publish when ready.
-          </p>
-        </div>
-      }
+      open={open}
+      onOpenChange={(o) => { if (!o) close() }}
+      busy={busy}
       size="lg"
+      title={editing ? 'Edit announcement' : 'New announcement'}
+      description="Photos, message, who sees it, and when."
       footer={
-        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-end">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-md transition-colors"
-          >
-            Cancel
+        <ModalActions
+          start={editing ? (
+            <button type="button" className="btn btn-ghost text-red-700 hover:bg-red-50" onClick={remove} disabled={busy}>
+              {deleting ? 'Deleting...' : 'Delete'}
+            </button>
+          ) : null}
+        >
+          <button type="button" className="btn btn-secondary" onClick={close} disabled={busy}>Cancel</button>
+          {!editing ? (
+            <button type="button" className="btn btn-secondary" onClick={() => save('DRAFT')} disabled={busy || !canSave}>Save as draft</button>
+          ) : null}
+          <button type="button" className="btn btn-primary" onClick={() => save(editing ? undefined : 'PUBLISHED')} disabled={busy || !canSave}>
+            {saving ? 'Saving...' : editing ? 'Save changes' : form.publish_at && new Date(form.publish_at) > new Date() ? 'Schedule' : 'Publish'}
           </button>
-          <button
-            type="submit"
-            form="create-announcement-form"
-            disabled={loading || !formData.title.trim() || !formData.content.trim()}
-            className="px-4 py-2 text-sm font-medium text-white bg-zambales-green hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-md transition-colors"
-          >
-            {loading ? 'Creating...' : 'Create Announcement'}
-          </button>
-        </div>
+        </ModalActions>
       }
     >
-      <form id="create-announcement-form" onSubmit={handleSubmit} className="space-y-4">
-        <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600">
-          Complete the announcement details below. Use a clear title, a concise message, and the correct scope before publishing.
+      <div className="space-y-5">
+        <MediaPicker
+          items={photos}
+          onChange={setPhotos}
+          max={5}
+          label="Photos (optional)"
+          hint="Up to 5. The first photo is the cover residents see in the list. Posters stay readable: they are shown whole on the announcement page."
+          disabled={busy}
+        />
+
+        <div>
+          <label htmlFor="ann-title" className="mb-1 block text-sm font-medium text-slate-800">Title</label>
+          <input id="ann-title" className="input-field" maxLength={200} value={form.title} onChange={(e) => set('title', e.target.value)}
+            placeholder="e.g. Free medical mission at the municipal hall" />
         </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Title *</label>
-              <input
-                name="create_announcement_title"
-                id="create-announcement-title"
-                type="text"
-                value={formData.title}
-                onChange={(e) => setFormData(prev => ({ ...prev, title: e.target.value }))}
-                className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-zambales-green"
-                placeholder="Enter announcement title"
-                required
-              />
-            </div>
 
-            <div>
-              <label htmlFor="create-ann-images" className="block text-sm font-medium text-gray-700 mb-1">Images (optional, up to 5)</label>
-              <input
-                id="create-ann-images"
-                name="create_announcement_images"
-                type="file"
-                accept="image/*"
-                multiple
-                onChange={(e) => {
-                  const incoming = Array.from(e.target.files || [])
-                  setFiles((prev) => {
-                    const next = [...prev, ...incoming]
-                    return next.slice(0, 5)
-                  })
-                  try { (e.target as HTMLInputElement).value = '' } catch {}
-                }}
-                className="w-full"
-              />
-              {files.length > 0 && (
-                <div className="mt-2 grid grid-cols-3 sm:grid-cols-5 gap-2">
-                  {files.map((f, i) => (
-                    <div key={`${f.name}-${i}`} className="relative">
-                      <img src={URL.createObjectURL(f)} alt={f.name} className="w-full h-20 object-cover rounded border" />
-                      <button type="button" className="absolute -top-2 -right-2 bg-white border rounded-full p-1" aria-label="Remove image" onClick={() => setFiles((prev) => prev.filter((_, idx) => idx !== i))}>
-                        <X className="w-3 h-3" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
+        <div>
+          <label htmlFor="ann-content" className="mb-1 block text-sm font-medium text-slate-800">Message</label>
+          <textarea id="ann-content" rows={6} className="input-field resize-y" value={form.content} onChange={(e) => set('content', e.target.value)}
+            placeholder="What, when, where, who can join, what to bring." />
+        </div>
 
+        <fieldset className="grid gap-4 sm:grid-cols-2">
+          <legend className="sr-only">Audience</legend>
+          <div>
+            <label htmlFor="ann-scope" className="mb-1 block text-sm font-medium text-slate-800">Who sees it</label>
+            <select id="ann-scope" className="input-field" value={form.scope} disabled={allowedScopes.length === 1}
+              onChange={(e) => {
+                const scope = e.target.value as Scope
+                setForm((f) => ({ ...f, scope, barangay_id: scope === 'BARANGAY' ? f.barangay_id : undefined }))
+              }}>
+              {allowedScopes.includes('PROVINCE') ? <option value="PROVINCE">All of Zambales</option> : null}
+              {allowedScopes.includes('MUNICIPALITY') ? <option value="MUNICIPALITY">One municipality</option> : null}
+              {allowedScopes.includes('BARANGAY') ? <option value="BARANGAY">One barangay</option> : null}
+            </select>
+          </div>
+          {form.scope !== 'PROVINCE' ? (
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Content *</label>
-              <textarea
-                name="create_announcement_content"
-                id="create-announcement-content"
-                value={formData.content}
-                onChange={(e) => setFormData(prev => ({ ...prev, content: e.target.value }))}
-                rows={6}
-                className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-zambales-green"
-                placeholder="Enter announcement content"
-                required
-              />
+              <label htmlFor="ann-muni" className="mb-1 block text-sm font-medium text-slate-800">Municipality</label>
+              <select id="ann-muni" className="input-field" value={municipalityId || ''} disabled={municipalityLocked}
+                onChange={(e) => setForm((f) => ({ ...f, municipality_id: Number(e.target.value) || undefined, barangay_id: undefined }))}>
+                <option value="">Choose a municipality</option>
+                {MUNICIPALITIES.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+              </select>
             </div>
+          ) : null}
+          {form.scope === 'BARANGAY' ? (
+            <div className="sm:col-span-2">
+              <label htmlFor="ann-brgy" className="mb-1 block text-sm font-medium text-slate-800">Barangay</label>
+              <select id="ann-brgy" className="input-field" value={form.barangay_id || ''} disabled={allowedScopes.length === 1 && !!staffBarangayId}
+                onChange={(e) => set('barangay_id', Number(e.target.value) || undefined)}>
+                <option value="">Choose a barangay</option>
+                {barangays.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+              </select>
+            </div>
+          ) : null}
+        </fieldset>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label htmlFor="ann-priority" className="mb-1 block text-sm font-medium text-slate-800">Priority</label>
+            <select id="ann-priority" className="input-field" value={form.priority} onChange={(e) => set('priority', e.target.value as any)}>
+              {(['high', 'medium', 'low'] as const).map((p) => <option key={p} value={p}>{PRIORITY_LABEL[p]}</option>)}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="ann-publish" className="mb-1 block text-sm font-medium text-slate-800">Publish on</label>
+            <input id="ann-publish" type="datetime-local" className="input-field" value={form.publish_at} onChange={(e) => set('publish_at', e.target.value)} />
+            <p className="mt-1 text-xs text-slate-500">Leave empty to publish now.</p>
+          </div>
+          {editing ? (
+            <div>
+              <label htmlFor="ann-status" className="mb-1 block text-sm font-medium text-slate-800">Status</label>
+              <select id="ann-status" className="input-field" value={form.status} onChange={(e) => set('status', e.target.value as Status)}>
+                <option value="PUBLISHED">Published</option>
+                <option value="DRAFT">Draft (hidden)</option>
+                <option value="ARCHIVED">Archived (hidden)</option>
+              </select>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="rounded-lg border border-slate-200">
+          <button type="button" className="flex min-h-[44px] w-full items-center justify-between px-4 text-sm font-medium text-slate-800" aria-expanded={moreOpen}
+            onClick={() => setMoreOpen((v) => !v)}>
+            More options
+            <span aria-hidden="true" className="text-slate-500">{moreOpen ? '−' : '+'}</span>
+          </button>
+          {moreOpen ? (
+            <div className="grid gap-4 border-t border-slate-200 p-4 sm:grid-cols-2">
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Scope</label>
-                <select
-                  value={formData.scope}
-                  onChange={(e) => {
-                    const next = e.target.value as 'PROVINCE' | 'MUNICIPALITY' | 'BARANGAY'
-                    setFormData(prev => ({
-                      ...prev,
-                      scope: next,
-                      municipality_id: next === 'PROVINCE' ? undefined : (prev.municipality_id || staffMunicipalityId),
-                      barangay_id: next === 'BARANGAY' ? (prev.barangay_id || staffBarangayId) : undefined,
-                    }))
-                  }}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-zambales-green"
-                >
-                  {(['PROVINCE', 'MUNICIPALITY', 'BARANGAY'] as const).map((s) => (
-                    <option key={s} value={s} disabled={!allowedScopes.includes(s)}>{s.charAt(0) + s.slice(1).toLowerCase()}</option>
-                  ))}
-                </select>
+                <label htmlFor="ann-expire" className="mb-1 block text-sm font-medium text-slate-800">Hide after</label>
+                <input id="ann-expire" type="datetime-local" className="input-field" value={form.expire_at} onChange={(e) => set('expire_at', e.target.value)} />
               </div>
-              {formData.scope !== 'PROVINCE' && (
+              <div>
+                <label htmlFor="ann-link" className="mb-1 block text-sm font-medium text-slate-800">More details link</label>
+                <input id="ann-link" type="url" inputMode="url" className="input-field" value={form.external_url} onChange={(e) => set('external_url', e.target.value)}
+                  placeholder="https://" />
+              </div>
+              <label className="flex min-h-[44px] items-center gap-2 text-sm text-slate-800">
+                <input type="checkbox" className="h-4 w-4 rounded border-slate-300" checked={form.pinned} onChange={(e) => set('pinned', e.target.checked)} />
+                Pin to the top
+              </label>
+              {form.pinned ? (
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Municipality</label>
-                  <select
-                    value={selectedMunicipalityId || ''}
-                    onChange={(e) => {
-                      const nextId = Number(e.target.value) || undefined
-                      setFormData(prev => ({ ...prev, municipality_id: nextId }))
-                    }}
-                    disabled={municipalityLocked}
-                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-zambales-green"
-                  >
-                    <option value="">Select municipality</option>
-                    {MUNICIPALITIES.map((m) => (
-                      <option key={m.id} value={m.id}>{m.name}</option>
-                    ))}
-                  </select>
+                  <label htmlFor="ann-pinned-until" className="mb-1 block text-sm font-medium text-slate-800">Pinned until (optional)</label>
+                  <input id="ann-pinned-until" type="datetime-local" className="input-field" value={form.pinned_until} onChange={(e) => set('pinned_until', e.target.value)} />
                 </div>
-              )}
-              {formData.scope === 'BARANGAY' && (
-                <div className="md:col-span-2">
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Barangay</label>
-                  <select
-                    value={formData.barangay_id || ''}
-                    onChange={(e) => setFormData(prev => ({ ...prev, barangay_id: Number(e.target.value) || undefined }))}
-                    disabled={allowedScopes.length === 1 && allowedScopes[0] === 'BARANGAY' && !!staffBarangayId}
-                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-zambales-green"
-                  >
-                    <option value="">Select barangay</option>
-                    {barangayOptions.map((b) => (
-                      <option key={b.id} value={b.id}>{b.name}</option>
-                    ))}
-                  </select>
-                </div>
-              )}
+              ) : null}
             </div>
+          ) : null}
+        </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Priority</label>
-                <select
-                  name="create_announcement_priority"
-                  id="create-announcement-priority"
-                  value={formData.priority}
-                  onChange={(e) => setFormData(prev => ({ ...prev, priority: e.target.value as 'high' | 'medium' | 'low' }))}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-zambales-green"
-                >
-                  <option value="low">Low</option>
-                  <option value="medium">Medium</option>
-                  <option value="high">High</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Status</label>
-                <select
-                  value={formData.status}
-                  onChange={(e) => setFormData(prev => ({ ...prev, status: e.target.value as any }))}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-zambales-green"
-                >
-                  <option value="PUBLISHED">Published</option>
-                  <option value="DRAFT">Draft</option>
-                  <option value="ARCHIVED">Archived</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Publish at (optional)</label>
-                <input
-                  type="datetime-local"
-                  value={formData.publish_at}
-                  onChange={(e) => setFormData(prev => ({ ...prev, publish_at: e.target.value }))}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-zambales-green"
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Expire at (optional)</label>
-                <input
-                  type="datetime-local"
-                  value={formData.expire_at}
-                  onChange={(e) => setFormData(prev => ({ ...prev, expire_at: e.target.value }))}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-zambales-green"
-                />
-              </div>
-              <div className="flex items-center gap-2">
-                <input
-                  id="create-announcement-pin"
-                  type="checkbox"
-                  checked={formData.pinned}
-                  onChange={(e) => setFormData(prev => ({ ...prev, pinned: e.target.checked }))}
-                  className="h-4 w-4 rounded border-gray-300 text-zambales-green focus:ring-zambales-green"
-                />
-                <label htmlFor="create-announcement-pin" className="text-sm text-gray-700">Pin announcement</label>
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Pinned until (optional)</label>
-                <input
-                  type="datetime-local"
-                  value={formData.pinned_until}
-                  onChange={(e) => setFormData(prev => ({ ...prev, pinned_until: e.target.value }))}
-                  disabled={!formData.pinned}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-zambales-green disabled:bg-gray-100"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">More details link (optional)</label>
-              <input
-                name="create_announcement_link"
-                id="create-announcement-link"
-                type="url"
-                inputMode="url"
-                placeholder="https://facebook.com/..."
-                value={formData.external_url}
-                onChange={(e) => setFormData(prev => ({ ...prev, external_url: e.target.value }))}
-                className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-zambales-green"
-              />
-            </div>
-
-      </form>
+        {error ? <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">{error}</p> : null}
+      </div>
     </Modal>
   )
-}
-
-// Helper function for priority colors
-const getPriorityColor = (priority: string) => {
-  switch (priority) {
-    case 'high': return 'bg-red-100 text-red-800'
-    case 'medium': return 'bg-yellow-100 text-yellow-800'
-    case 'low': return 'bg-green-100 text-green-800'
-    default: return 'bg-gray-100 text-gray-800'
-  }
 }

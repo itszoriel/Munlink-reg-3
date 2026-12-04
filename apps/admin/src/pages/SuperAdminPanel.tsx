@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, useMemo } from 'react'
+import { Modal, ModalActions, SkeletonList } from '@munlink/ui'
 import { useNavigate } from 'react-router-dom'
-import { Users, Plus, X, Filter, Mail, UserCog, MapPin, Calendar } from 'lucide-react'
+import { Users, Plus, Filter, Mail, UserCog, MapPin, Calendar } from 'lucide-react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { getProvinces, getMunicipalities, getBarangaysByMunicipalitySlug } from '@/lib/locations'
 import { superAdminApi } from '../lib/api'
@@ -420,10 +421,7 @@ export default function SuperAdminPanel() {
               </div>
 
               {loadingAdmins ? (
-                <div className="p-12 text-center">
-                  <div className="inline-block w-8 h-8 border-4 border-blue-600 border-t-transparent rounded-full animate-spin mb-3"></div>
-                  <p className="text-gray-500 text-sm">Loading admin accounts...</p>
-                </div>
+                <SkeletonList rows={4} className="m-4" label="Loading admin accounts" />
               ) : filteredAdmins.length === 0 ? (
                 <div className="p-12 text-center">
                   <Users className="w-12 h-12 text-gray-300 mx-auto mb-3" />
@@ -581,27 +579,21 @@ export default function SuperAdminPanel() {
       </div>
 
       {/* Create Admin Modal */}
-      {showCreateForm && (
-        <div className="fixed inset-0 bg-black/50 flex items-start md:items-center justify-center p-4 pt-20 md:pt-4 z-[60] overflow-y-auto">
-          <motion.div
-            initial={{ opacity: 0, scale: 0.95 }}
-            animate={{ opacity: 1, scale: 1 }}
-            className="bg-white rounded-lg shadow-lg max-w-2xl w-full max-h-[90vh] md:max-h-[90vh] overflow-y-auto my-auto"
-          >
-            <div className="sticky top-0 bg-white border-b border-gray-200 px-6 py-4 flex items-center justify-between rounded-t-lg">
-              <h3 className="text-xl font-semibold text-gray-900">Create New Admin Account</h3>
-              <button
-                onClick={() => {
-                  setShowCreateForm(false)
-                  setCreateError(null)
-                }}
-                className="text-gray-400 hover:text-gray-600 p-1 hover:bg-gray-100 rounded-lg transition-colors"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleCreateAdmin} className="p-6 space-y-5">
+      <Modal
+        open={showCreateForm}
+        onOpenChange={(o) => { if (!o) { setShowCreateForm(false); setCreateError(null) } }}
+        busy={createLoading}
+        size="lg"
+        title="Create an admin account"
+        description="Enter their details, set a starting password, and assign their office."
+        footer={
+          <ModalActions>
+            <button type="button" className="btn btn-secondary" onClick={() => { setShowCreateForm(false); setCreateError(null) }}>Cancel</button>
+            <button type="submit" form="create-admin-form" className="btn btn-primary" disabled={createLoading}>{createLoading ? 'Creating...' : 'Create admin'}</button>
+          </ModalActions>
+        }
+      >
+            <form id="create-admin-form" onSubmit={handleCreateAdmin} className="space-y-5">
               {createError && (
                 <div className="rounded-lg border border-red-200 bg-red-50 text-red-700 px-4 py-3 text-sm flex items-start gap-3">
                   <svg className="w-5 h-5 flex-shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -931,30 +923,8 @@ export default function SuperAdminPanel() {
                   </select>
                 </div>
               )}
-
-              <div className="flex gap-3 pt-4">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowCreateForm(false)
-                    setCreateError(null)
-                  }}
-                  className="flex-1 px-6 py-3 border border-gray-300 rounded-lg text-gray-700 font-medium hover:bg-gray-50 transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={createLoading}
-                  className="flex-1 px-6 py-3 bg-ocean-gradient text-white font-semibold rounded-lg shadow-lg hover:shadow-md transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {createLoading ? 'Creating...' : 'Create Admin'}
-                </button>
-              </div>
             </form>
-          </motion.div>
-        </div>
-      )}
+      </Modal>
 
       {/* Floating Action Button (Mobile Only) */}
       {!showCreateForm && (

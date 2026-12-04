@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { motion } from 'framer-motion'
-import { X, Check, Clock, Package, Truck, HandHelping, RotateCcw, AlertTriangle } from 'lucide-react'
+import { Check, Clock, Package, Truck, HandHelping, RotateCcw, AlertTriangle } from 'lucide-react'
 import { marketplaceApi, mediaUrl, showToast } from '@/lib/api'
 import { useAppStore } from '@/lib/store'
 import { useCachedFetch } from '@/lib/useCachedFetch'
 import { CACHE_KEYS, invalidateMultiple } from '@/lib/dataStore'
 import Modal from '@/components/ui/Modal'
-import { EmptyState } from '@munlink/ui'
+import { EmptyState, SkeletonGrid, SkeletonList } from '@munlink/ui'
 import SafeImage from '@/components/SafeImage'
+import ListingForm from '@/components/marketplace/ListingForm'
+import { useLang } from '@/lib/i18n'
+import { priceLine } from '@/lib/marketplace'
 
 type MyItem = {
   id: number
@@ -137,6 +140,7 @@ function StepIndicator({ steps, currentStatus }: { steps: readonly string[]; cur
 }
 
 export default function MyMarketplacePage() {
+  const { t } = useLang()
   const isAuthenticated = useAppStore((s) => s.isAuthenticated)
   const isAuthBootstrapped = useAppStore((s) => s.isAuthBootstrapped)
   const [tab, setTab] = useState<'items' | 'transactions'>('items')
@@ -144,9 +148,7 @@ export default function MyMarketplacePage() {
   const [deletingId, setDeletingId] = useState<number | null>(null)
   const [acceptingId, setAcceptingId] = useState<number | null>(null)
   const [editItem, setEditItem] = useState<MyItem | null>(null)
-  const [editForm, setEditForm] = useState<{ title: string; description: string; price?: string; images: string[] }>({ title: '', description: '', price: '', images: [] })
-  const [uploadFiles, setUploadFiles] = useState<File[]>([])
-  const [saving, setSaving] = useState(false)
+  const [posting, setPosting] = useState(false)
   const [acceptingTx, setAcceptingTx] = useState<MyTx | null>(null)
   const [acceptPickupAt, setAcceptPickupAt] = useState<string>('')
   const [acceptPickupLocation, setAcceptPickupLocation] = useState<string>('')
@@ -212,162 +214,111 @@ export default function MyMarketplacePage() {
     })
   }
 
+  const openRequestsByItem = useMemo(() => {
+    const counts: Record<number, number> = {}
+    for (const tx of txs) {
+      if (tx.as === 'seller' && (tx.status === 'pending' || tx.status === 'awaiting_buyer')) {
+        counts[tx.item_id] = (counts[tx.item_id] || 0) + 1
+      }
+    }
+    return counts
+  }, [txs])
+
+  const statusText = (status: string) => {
+    switch (status) {
+      case 'available': return t('Listed', 'Nakalista')
+      case 'reserved': return t('Promised to a resident', 'Nakalaan na')
+      case 'completed': return t('Done', 'Tapos na')
+      default: return status
+    }
+  }
+
   return (
-    <div className="container-responsive py-10">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-8">
+    <div className="container-responsive py-8 sm:py-10">
+      <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-fluid-3xl font-semibold text-gray-900">My Marketplace</h1>
-          <p className="text-gray-600 text-sm mt-1">Manage your listings and track your transactions</p>
+          <h1 className="text-fluid-3xl font-semibold text-slate-900">{t('My listings', 'Aking mga listing')}</h1>
+          <p className="mt-1 text-sm text-slate-600">{t('Your posts, and the requests you sent or received.', 'Ang iyong mga post, at ang mga hiling na ipinadala o natanggap mo.')}</p>
         </div>
-        <div className="inline-flex rounded-lg border border-gray-200 overflow-hidden bg-white shadow-sm">
-          <button
-            onClick={() => setTab('items')}
-            className={`px-5 py-2.5 text-sm font-semibold transition-all ${
-              tab==='items'
-                ? 'bg-ocean-600 text-white shadow-sm'
-                : 'bg-white text-gray-700 hover:bg-gray-50'
-            }`}
-          >
-            My Items
-          </button>
-          <button
-            onClick={() => setTab('transactions')}
-            className={`px-5 py-2.5 text-sm font-semibold transition-all ${
-              tab==='transactions'
-                ? 'bg-ocean-600 text-white shadow-sm'
-                : 'bg-white text-gray-700 hover:bg-gray-50'
-            }`}
-          >
-            My Transactions
-          </button>
+        <div className="flex flex-wrap gap-2">
+          <div className="inline-flex rounded-md border border-slate-300 bg-white p-0.5" role="tablist" aria-label={t('Sections', 'Mga seksyon')}>
+            {([['items', t('Listings', 'Mga listing')], ['transactions', t('Requests', 'Mga hiling')]] as const).map(([value, label]) => (
+              <button key={value} type="button" role="tab" aria-selected={tab === value} onClick={() => setTab(value)}
+                className={`min-h-[40px] rounded px-4 text-sm font-medium transition-colors duration-150 ${tab === value ? 'bg-navy-700 text-white' : 'text-slate-700 hover:bg-slate-50'}`}>
+                {label}
+              </button>
+            ))}
+          </div>
+          <button type="button" className="btn btn-primary" onClick={() => setPosting(true)}>{t('Post an item', 'Mag-post ng item')}</button>
         </div>
       </div>
 
       {loading && (tab === 'items' ? items.length === 0 : txs.length === 0) ? (
-        <div className="grid grid-cols-1 xs:grid-cols-2 lg:grid-cols-3 gap-6">
-          {Array.from({ length: 6 }).map((_, i) => (
-            <div key={i} className="skeleton-card">
-              <div className="aspect-[4/3] skeleton-image" />
-              <div className="p-4 space-y-2">
-                <div className="h-4 w-2/3 skeleton" />
-                <div className="h-4 w-1/2 skeleton" />
-              </div>
-            </div>
-          ))}
-        </div>
+        tab === 'items'
+          ? <SkeletonGrid count={4} media="square" lines={1} footer columns="grid-cols-2 sm:grid-cols-3 lg:grid-cols-4" />
+          : <SkeletonList rows={4} />
       ) : tab === 'items' ? (
-        <div className="grid grid-cols-1 xs:grid-cols-2 lg:grid-cols-3 gap-6">
-          {items.map((it, index) => (
-            <motion.div
-              key={it.id}
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.4, delay: index * 0.05 }}
-              className="group bg-white rounded-lg shadow-sm border border-gray-100 overflow-hidden hover:shadow-lg hover:border-ocean-200 transition-all duration-300"
-            >
-              {/* Image */}
-              <div className="w-full aspect-[4/3] bg-gray-100 overflow-hidden relative">
-                {it.images?.[0] ? (
-                  <img
-                    src={mediaUrl(it.images[0])}
-                    alt={it.title}
-                    loading="lazy"
-                    className="w-full h-full object-contain"
-                  />
-                ) : (
-                  <div className="w-full h-full bg-gray-100 flex items-center justify-center">
-                    <svg className="w-16 h-16 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
-                    </svg>
+        items.length === 0 ? (
+          <EmptyState
+            icon="cart"
+            title={t('You have not posted anything yet', 'Wala ka pang naipo-post')}
+            description={t('Sell, lend or give away things to neighbours in your town.', 'Magbenta, magpahiram o mamigay sa mga kapitbahay sa iyong bayan.')}
+            action={<button type="button" className="btn btn-primary" onClick={() => setPosting(true)}>{t('Post an item', 'Mag-post ng item')}</button>}
+          />
+        ) : (
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4">
+            {items.map((it) => {
+              const requests = openRequestsByItem[it.id] || 0
+              return (
+                <div key={it.id} className="flex min-w-0 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white">
+                  <Link to={`/marketplace/${it.id}`} className="relative block aspect-square bg-slate-100">
+                    <SafeImage src={mediaUrl(it.images?.[0])} alt="" className="h-full w-full" fallbackIcon="image" />
+                    <span className={`absolute left-2 top-2 rounded px-1.5 py-0.5 text-[11px] font-semibold ${it.status === 'available' ? 'bg-white text-slate-800 ring-1 ring-slate-200' : 'bg-amber-100 text-amber-900 ring-1 ring-amber-200'}`}>
+                      {statusText(it.status)}
+                    </span>
+                  </Link>
+                  <div className="flex flex-1 flex-col p-3">
+                    <p className="truncate text-[15px] font-semibold text-slate-900 tabular-nums">{priceLine(it as any, t)}</p>
+                    <p className="line-clamp-2 text-sm text-slate-700">{it.title}</p>
+                    {requests > 0 ? (
+                      <button type="button" onClick={() => setTab('transactions')} className="mt-1 self-start text-xs font-medium text-navy-700 hover:underline">
+                        {t(`${requests} ${requests === 1 ? 'request' : 'requests'} waiting`, `${requests} hiling na naghihintay`)}
+                      </button>
+                    ) : null}
+                    <div className="mt-auto grid grid-cols-2 gap-2 pt-3">
+                      <button type="button" className="btn btn-secondary px-2" onClick={() => setEditItem(it)} disabled={it.status !== 'available'}>
+                        {t('Edit', 'I-edit')}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost px-2 text-red-700 hover:bg-red-50 hover:text-red-800"
+                        disabled={deletingId === it.id}
+                        onClick={async () => {
+                          if (!window.confirm(t('Remove this listing? Anyone who asked for it will be told.', 'Alisin ang listing na ito? Sasabihan ang mga humiling.'))) return
+                          setDeletingId(it.id)
+                          try {
+                            await marketplaceApi.deleteItem(it.id)
+                            updateItems((prev: any) => {
+                              const next = (prev?.data?.items || []).filter((p: any) => p.id !== it.id)
+                              return { ...prev, data: { ...prev?.data, items: next } }
+                            })
+                            invalidateMultiple([CACHE_KEYS.MARKETPLACE_ITEMS, CACHE_KEYS.MY_TRANSACTIONS])
+                          } catch (e: any) {
+                            showToast(e?.response?.data?.error || t('Could not remove the listing.', 'Hindi naalis ang listing.'), 'error')
+                          } finally {
+                            setDeletingId(null)
+                          }
+                        }}
+                      >
+                        {deletingId === it.id ? t('Removing...', 'Inaalis...') : t('Remove', 'Alisin')}
+                      </button>
+                    </div>
                   </div>
-                )}
-
-                {/* Status badge */}
-                <div className="absolute top-3 left-3">
-                  <span className={`px-2.5 py-1 rounded-full text-[10px] font-semibold uppercase tracking-wide shadow-sm  ${
-                    it.status==='available'
-                      ? 'bg-emerald-500 text-white'
-                      : 'bg-amber-500 text-white'
-                  }`}>
-                    {it.status}
-                  </span>
                 </div>
-              </div>
-
-              {/* Content */}
-              <div className="p-4 space-y-3">
-                <h3 className="font-bold text-gray-900 truncate">{it.title}</h3>
-
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-gray-600 capitalize font-medium">
-                    {it.transaction_type}
-                  </span>
-                  <span className="text-gray-500">
-                    {it.created_at ? new Date(it.created_at).toLocaleDateString() : ''}
-                  </span>
-                </div>
-
-                {it.transaction_type === 'sell' && it.price && (
-                  <div className="text-lg font-bold text-ocean-600">
-                    PHP {Number(it.price).toLocaleString()}
-                  </div>
-                )}
-
-                {/* Actions */}
-                <div className="flex items-center gap-2 pt-2">
-                  <button
-                    className="flex-1 px-4 py-2 text-sm font-semibold text-ocean-600 bg-ocean-50 hover:bg-ocean-100 rounded-lg transition-colors"
-                    onClick={() => {
-                      setEditItem(it)
-                      setEditForm({
-                        title: it.title,
-                        description: '',
-                        price: it.price !== undefined ? String(it.price) : '',
-                        images: Array.isArray(it.images) ? [...it.images] : [],
-                      })
-                      setUploadFiles([])
-                    }}
-                  >
-                    Edit
-                  </button>
-                  <button
-                    className="flex-1 px-4 py-2 text-sm font-semibold text-red-600 bg-red-50 hover:bg-red-100 rounded-lg transition-colors disabled:opacity-50"
-                    disabled={deletingId === it.id}
-                    onClick={async () => {
-                      if (!window.confirm('Delete this item? This cannot be undone.')) return
-                      setDeletingId(it.id)
-                      try {
-                        await marketplaceApi.deleteItem(it.id)
-                        updateItems((prev: any) => {
-                          const items = (prev?.data?.items || []).filter((p: any) => p.id !== it.id)
-                          return { ...prev, data: { ...prev?.data, items } }
-                        })
-                        showToast('Item deleted', 'success')
-                      } catch (e: any) {
-                        const msg = e?.response?.data?.error || 'Failed to delete item'
-                        showToast(msg, 'error')
-                      } finally {
-                        setDeletingId(null)
-                      }
-                    }}
-                  >
-                    {deletingId === it.id ? 'Deleting...' : 'Delete'}
-                  </button>
-                </div>
-              </div>
-            </motion.div>
-          ))}
-          {items.length === 0 && (
-            <div className="col-span-full">
-              <EmptyState
-                icon="cart"
-                title="No items yet"
-                description="You haven't posted any items to the marketplace. Start selling, lending, or donating!"
-                action={<Link to="/marketplace" className="btn btn-primary">Go to Marketplace</Link>}
-              />
-            </div>
-          )}
-        </div>
+              )
+            })}
+          </div>
+        )
       ) : (
         /* ── Transactions Tab ── */
         <div className="space-y-5">
@@ -733,136 +684,18 @@ export default function MyMarketplacePage() {
           )}
         </div>
       )}
-      {editItem && (
-        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" role="dialog" aria-modal="true" onKeyDown={(e) => { if (e.key === 'Escape') setEditItem(null) }}>
-          <div className="bg-white rounded-lg w-full max-w-2xl p-6" tabIndex={-1} autoFocus>
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-semibold">Edit Item</h2>
-              <button onClick={() => setEditItem(null)} className="text-neutral-500 hover:text-neutral-700" aria-label="Close">
-                <X className="w-5 h-5" aria-hidden="true" />
-              </button>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="sm:col-span-2">
-                <label className="block text-sm font-medium mb-1">Title</label>
-                <input className="input-field" value={editForm.title} onChange={(e) => setEditForm({ ...editForm, title: e.target.value })} />
-              </div>
-              <div className="sm:col-span-2">
-                <label className="block text-sm font-medium mb-1">Description</label>
-                <textarea className="input-field" rows={4} value={editForm.description} onChange={(e) => setEditForm({ ...editForm, description: e.target.value })} />
-              </div>
-              {editItem.transaction_type === 'sell' && (
-                <div>
-                  <label className="block text-sm font-medium mb-1">Price</label>
-                  <input type="number" min="0" step="0.01" className="input-field" value={editForm.price} onChange={(e) => setEditForm({ ...editForm, price: e.target.value })} />
-                </div>
-              )}
-              <div className="sm:col-span-2">
-                <label htmlFor="edit-images" className="block text-sm font-medium mb-1">Images</label>
-                <div className="flex flex-wrap gap-2 mb-2">
-                  {editForm.images.map((img, idx) => (
-                    <div key={`${img}-${idx}`} className="relative group">
-                      <SafeImage
-                        src={mediaUrl(img)}
-                        alt={`Item image ${idx + 1}`}
-                        className="w-20 h-20 rounded object-cover border"
-                        fallbackIcon="image"
-                      />
-                      <button
-                        type="button"
-                        className="absolute -top-2 -right-2 bg-white border rounded-full p-1 hover:bg-red-50 transition-colors"
-                        onClick={() => setEditForm((f) => ({ ...f, images: f.images.filter((_, i) => i !== idx) }))}
-                        aria-label="Remove image"
-                      >
-                        <X className="w-3 h-3" aria-hidden="true" />
-                      </button>
-                      <div className="absolute inset-0 bg-black/0 group-hover:bg-black/10 rounded transition-colors flex items-center justify-center opacity-0 group-hover:opacity-100">
-                        <button
-                          type="button"
-                          className="px-2 py-1 text-xs font-medium text-white bg-ocean-600 hover:bg-ocean-700 rounded"
-                          onClick={async () => {
-                            // Remove old image and allow new upload
-                            const newImages = editForm.images.filter((_, i) => i !== idx)
-                            setEditForm((f) => ({ ...f, images: newImages }))
-                            // Trigger file input for replacement
-                            const input = document.createElement('input')
-                            input.type = 'file'
-                            input.accept = 'image/*'
-                            input.onchange = async (e) => {
-                              const file = (e.target as HTMLInputElement).files?.[0]
-                              if (file && editItem) {
-                                try {
-                                  await marketplaceApi.uploadItemImage(editItem.id, file)
-                                  await refetchItems()
-                                  showToast('Image replaced successfully', 'success')
-                                } catch (err: any) {
-                                  showToast(err?.response?.data?.error || 'Failed to replace image', 'error')
-                                }
-                              }
-                            }
-                            input.click()
-                          }}
-                        >
-                          Replace
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-                <input id="edit-images" name="edit_images" className="input-field" type="file" accept="image/*" multiple onChange={(e) => setUploadFiles((prev) => {
-                  const next = [...prev, ...Array.from(e.target.files || [])]
-                  return next.slice(0,5)
-                })} />
-                {uploadFiles.length > 0 && (
-                  <div className="mt-2 grid grid-cols-3 sm:grid-cols-5 gap-2">
-                    {uploadFiles.map((f, i) => (
-                      <div key={`${f.name}-${i}`} className="relative">
-                        <img src={URL.createObjectURL(f)} className="w-20 h-20 rounded object-cover border" />
-                        <button type="button" className="absolute -top-2 -right-2 bg-white border rounded-full p-1" aria-label="Remove image" onClick={() => setUploadFiles((prev) => prev.filter((_, idx) => idx !== i))}>
-                          <X className="w-3 h-3" aria-hidden="true" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-            <div className="mt-4 flex items-center justify-end gap-2">
-              <button className="btn btn-secondary" onClick={() => setEditItem(null)}>Cancel</button>
-              <button
-                className="btn btn-primary"
-                disabled={saving || !editForm.title}
-                onClick={async () => {
-                  if (!editItem) return
-                  setSaving(true)
-                  try {
-                    const payload: any = { title: editForm.title }
-                    if (editForm.description) payload.description = editForm.description
-                    if (editItem.transaction_type === 'sell' && editForm.price !== undefined) payload.price = Number(editForm.price || 0)
-                    // Persist image removals
-                    payload.images = editForm.images
-                    await marketplaceApi.updateItem(editItem.id, payload)
-                    // Upload new files (parallel)
-                    if (uploadFiles.length) {
-                      await Promise.all(uploadFiles.map((f) => marketplaceApi.uploadItemImage(editItem.id, f)))
-                    }
-                    await refetchItems()
-                    showToast('Item updated', 'success')
-                    setEditItem(null)
-                  } catch (e: any) {
-                    const msg = e?.response?.data?.error || 'Failed to update item'
-                    showToast(msg, 'error')
-                  } finally {
-                    setSaving(false)
-                  }
-                }}
-              >
-                {saving ? 'Saving...' : 'Save Changes'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ListingForm
+        open={posting || !!editItem}
+        listing={editItem as any}
+        onClose={() => { setPosting(false); setEditItem(null) }}
+        onSaved={() => {
+          setPosting(false)
+          setEditItem(null)
+          void refetchItems()
+          invalidateMultiple([CACHE_KEYS.MARKETPLACE_ITEMS, CACHE_KEYS.HOME_MARKETPLACE])
+        }}
+      />
+
 
       {/* Accept transaction modal */}
       <_AcceptModal

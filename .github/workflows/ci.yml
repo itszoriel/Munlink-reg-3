@@ -48,7 +48,6 @@ jobs:
           node-version: "20"
           cache: npm
       - run: npm ci --no-audit --no-fund
-      - run: npm run build -w packages/ui
       - name: Lint
         run: |
           npm run lint -w apps/web

@@ -50,6 +50,71 @@ STANDARD_MARKETPLACE_CATEGORIES = (
 STANDARD_MARKETPLACE_CATEGORIES_LOWER = tuple(c.lower() for c in STANDARD_MARKETPLACE_CATEGORIES)
 OTHER_CATEGORY_FILTER = '__other__'
 
+# Transaction states. "Open" requests wait on the owner or the requester;
+# "active" ones mean the item is promised to one resident.
+OPEN_TX_STATUSES = ('pending', 'awaiting_buyer')
+ACTIVE_TX_STATUSES = ('accepted', 'handed_over', 'received', 'returned', 'disputed')
+MAX_LEND_DAYS = 365
+
+
+def _current_user_id():
+    try:
+        return int(get_jwt_identity())
+    except (TypeError, ValueError):
+        return None
+
+
+def _clean_text(value, field, max_len, required=True):
+    text = value.strip() if isinstance(value, str) else ''
+    label = field.replace('_', ' ').capitalize()
+    if not text:
+        if required:
+            raise ValidationError(field, f'{label} is required')
+        return None
+    if len(text) > max_len:
+        raise ValidationError(field, f'{label} must be at most {max_len} characters')
+    return text
+
+
+def _lend_terms(data, required):
+    """Validate the lending period (days) and the optional security deposit."""
+    days_raw = data.get('lend_duration_days')
+    days = None
+    if days_raw not in (None, ''):
+        try:
+            days = int(days_raw)
+        except (TypeError, ValueError):
+            raise ValidationError('lend_duration_days', 'Lending period must be a whole number of days')
+        if days < 1 or days > MAX_LEND_DAYS:
+            raise ValidationError('lend_duration_days', f'Lending period must be between 1 and {MAX_LEND_DAYS} days')
+    elif required:
+        raise ValidationError('lend_duration_days', 'Say how many days the item can be borrowed')
+    deposit_raw = data.get('security_deposit')
+    deposit = None
+    if deposit_raw not in (None, ''):
+        try:
+            deposit = round(float(deposit_raw), 2)
+        except (TypeError, ValueError):
+            raise ValidationError('security_deposit', 'Deposit must be a number')
+        if deposit < 0 or deposit > 1_000_000:
+            raise ValidationError('security_deposit', 'Deposit must be between 0 and 1,000,000')
+        deposit = deposit or None
+    return days, deposit
+
+
+def _decline_open_requests(item_id, keep_tx_id, note):
+    """Decline every open request for an item except one; returns how many."""
+    query = Transaction.query.filter(Transaction.item_id == item_id, Transaction.status.in_(OPEN_TX_STATUSES))
+    if keep_tx_id is not None:
+        query = query.filter(Transaction.id != keep_tx_id)
+    declined = 0
+    for other in query.all():
+        other.status = 'rejected'
+        other.seller_notes = note
+        other.updated_at = utc_now()
+        declined += 1
+    return declined
+
 
 def _notify_pickup_ready(tx: Transaction) -> None:
     """Best-effort notifications when seller provides pickup details."""
@@ -68,7 +133,7 @@ def _notify_pickup_ready(tx: Transaction) -> None:
 @marketplace_bp.route('/items', methods=['GET'])
 def list_items():
     """Get list of marketplace items with municipality scoping.
-    
+
     Query params:
       - municipality_id: int (REQUIRED for guests; authenticated users auto-scoped)
       - category: string (optional filter; use "__other__" for non-standard categories)
@@ -76,7 +141,7 @@ def list_items():
       - status: string (default 'available')
       - page: int (default 1)
       - per_page: int (default 20)
-    
+
     Municipality Scoping Rules:
       - Guest users: MUST provide municipality_id; returns empty if not provided
       - Logged-in users: Can browse items from other municipalities (discovery mode)
@@ -84,7 +149,7 @@ def list_items():
       - No global/unscoped data loads by default
     """
     from flask_jwt_extended import verify_jwt_in_request, get_jwt_identity
-    
+
     try:
         # Get query parameters
         municipality_id = request.args.get('municipality_id', type=int)
@@ -93,7 +158,7 @@ def list_items():
         status = request.args.get('status', 'available')
         page = request.args.get('page', 1, type=int)
         per_page = request.args.get('per_page', 20, type=int)
-        
+
         # Check if user is authenticated
         is_authenticated = False
         user_municipality_id = None
@@ -127,7 +192,7 @@ def list_items():
                     'pages': 0,
                     'message': 'Please select a municipality to view marketplace items'
                 }), 200
-        
+
         # ZAMBALES SCOPE: Verify municipality is valid
         if not is_valid_zambales_municipality(effective_municipality_id):
             return jsonify({
@@ -138,28 +203,28 @@ def list_items():
                 'pages': 0,
                 'message': 'Municipality is not available in this system'
             }), 200
-        
+
         # Build query with enforced municipality scoping
         query = Item.query.filter_by(is_active=True, municipality_id=effective_municipality_id)
-        
+
         if category:
             if category == OTHER_CATEGORY_FILTER:
                 query = query.filter(func.lower(Item.category).notin_(STANDARD_MARKETPLACE_CATEGORIES_LOWER))
             else:
                 query = query.filter_by(category=category)
-        
+
         if transaction_type:
             query = query.filter_by(transaction_type=transaction_type)
-        
+
         if status:
             query = query.filter_by(status=status)
-        
+
         # Order by most recent
         query = query.order_by(Item.created_at.desc())
-        
+
         # Paginate
         paginated = query.paginate(page=page, per_page=per_page, error_out=False)
-        
+
         # Include municipality_name for each item
         items_data = []
         for item in paginated.items:
@@ -177,7 +242,7 @@ def list_items():
             'per_page': per_page,
             'pages': paginated.pages
         }), 200
-    
+
     except (sqlite3.OperationalError, SAOperationalError, SAProgrammingError):
         # SQLite missing table/column; return empty consistent shape
         return jsonify({
@@ -196,19 +261,19 @@ def get_item(item_id):
     """Get details of a specific item."""
     try:
         item = db.session.get(Item, item_id)
-        
+
         if not item:
             return jsonify({'error': 'Item not found'}), 404
-        
+
         if not item.is_active:
             return jsonify({'error': 'Item is no longer available'}), 404
-        
+
         # Increment view count
         item.view_count += 1
         db.session.commit()
-        
+
         return jsonify(item.to_dict(include_user=True)), 200
-    
+
     except Exception as e:
         return jsonify({'error': 'Failed to get item', 'details': str(e)}), 500
 
@@ -221,37 +286,42 @@ def create_item():
     try:
         user_id = get_jwt_identity()
         user = db.session.get(User, user_id)
-        
+
         if not user:
             return jsonify({'error': 'User not found'}), 404
-        
+
         data = request.get_json(silent=True) or {}
 
         # Age gate: under 18 cannot list items
         if user.is_under_18():
             return jsonify({'error': 'You must be 18 or older to list items'}), 403
-        
+
         # Validate required fields
-        required_fields = ['title', 'description', 'category', 'condition', 'transaction_type']
-        for field in required_fields:
-            if field not in data:
+        title = _clean_text(data.get('title'), 'title', 200)
+        description = _clean_text(data.get('description'), 'description', 2000)
+        category = _clean_text(data.get('category'), 'category', 50)
+        pickup_location = _clean_text(data.get('pickup_location'), 'pickup_location', 200, required=False)
+        for field in ('condition', 'transaction_type'):
+            if not data.get(field):
                 return jsonify({'error': f'{field} is required'}), 400
-        
+
         # Validate transaction type and condition
         transaction_type = validate_transaction_type(data['transaction_type'])
         condition = validate_item_condition(data['condition'])
-        
-        # Validate price if selling
+
+        # Sell needs a price; lend needs a lending period; donate is free.
         price = None
+        lend_days = None
+        deposit = None
         if transaction_type == 'sell':
-            if 'price' not in data:
-                return jsonify({'error': 'Price is required for sell items'}), 400
-            price = validate_price(data['price'], transaction_type)
-        
+            price = validate_price(data.get('price'), transaction_type)
+        elif transaction_type == 'lend':
+            lend_days, deposit = _lend_terms(data, required=True)
+
         # Require resident to have a registered municipality
         if not user.municipality_id:
             return jsonify({'error': 'Set your municipality in your profile before posting items'}), 400
-        
+
         # ZAMBALES SCOPE: Verify municipality is in Zambales (excluding Olongapo)
         if not is_valid_zambales_municipality(user.municipality_id):
             return jsonify({'error': 'Your municipality is not available in this system'}), 403
@@ -260,33 +330,33 @@ def create_item():
         now = utc_now()
         item = Item(
             user_id=user_id,
-            title=data['title'],
-            description=data['description'],
-            category=data['category'],
+            title=title,
+            description=description,
+            category=category,
             condition=condition,
             transaction_type=transaction_type,
             price=price,
-            lend_duration_days=data.get('lend_duration_days'),
-            security_deposit=data.get('security_deposit'),
+            lend_duration_days=lend_days,
+            security_deposit=deposit,
             municipality_id=user.municipality_id,
             barangay_id=user.barangay_id,
-            pickup_location=data.get('pickup_location'),
+            pickup_location=pickup_location,
             images=[],
             status='available',
             approved_by=user_id,
             approved_at=now
         )
-        
+
         db.session.add(item)
         db.session.commit()
-        
+
         return jsonify({
             'message': 'Item created successfully',
             'item': item.to_dict()
         }), 201
-    
+
     except ValidationError as e:
-        return jsonify({'error': str(e)}), 400
+        return jsonify({'error': e.message, 'field': e.field}), 400
     except Exception as e:
         db.session.rollback()
         return jsonify({'error': 'Failed to create item', 'details': str(e)}), 500
@@ -304,48 +374,62 @@ def update_item(item_id):
         except Exception:
             uid = user_id
         item = db.session.get(Item, item_id)
-        
+
         if not item:
             return jsonify({'error': 'Item not found'}), 404
-        
+
         # Check ownership
         if item.user_id != uid:
             return jsonify({'error': 'You can only edit your own items'}), 403
-        
+
         data = request.get_json(silent=True) or {}
-        
-        # Update allowed fields
+
+        # Update allowed fields. Status changes only through the request and
+        # hand-over flow, never directly.
         if 'title' in data:
-            item.title = data['title']
-        
+            item.title = _clean_text(data['title'], 'title', 200)
+
         if 'description' in data:
-            item.description = data['description']
-        
+            item.description = _clean_text(data['description'], 'description', 2000)
+
+        if 'category' in data:
+            item.category = _clean_text(data['category'], 'category', 50)
+
         if 'condition' in data:
             item.condition = validate_item_condition(data['condition'])
-        
+
         if 'price' in data and item.transaction_type == 'sell':
             item.price = validate_price(data['price'], item.transaction_type)
-        
-        if 'status' in data:
-            item.status = data['status']
-        
-        if 'pickup_location' in data:
-            item.pickup_location = data['pickup_location']
 
+        if item.transaction_type == 'lend' and ('lend_duration_days' in data or 'security_deposit' in data):
+            merged = {
+                'lend_duration_days': data.get('lend_duration_days', item.lend_duration_days),
+                'security_deposit': data.get('security_deposit', item.security_deposit),
+            }
+            item.lend_duration_days, item.security_deposit = _lend_terms(merged, required=True)
+
+        if 'pickup_location' in data:
+            item.pickup_location = _clean_text(data['pickup_location'], 'pickup_location', 200, required=False)
+
+        # Images: reorder or remove existing ones only; new photos go through /upload.
         if 'images' in data and isinstance(data['images'], list):
-            item.images = data['images']
-        
+            current = list(item.images or [])
+            kept = []
+            for ref in data['images']:
+                if isinstance(ref, str) and ref in current and ref not in kept:
+                    kept.append(ref)
+            item.images = kept
+
         item.updated_at = utc_now()
         db.session.commit()
-        
+
         return jsonify({
             'message': 'Item updated successfully',
             'item': item.to_dict()
         }), 200
-    
+
     except ValidationError as e:
-        return jsonify({'error': str(e)}), 400
+        return jsonify({'error': e.message, 'field': e.field}), 400
     except Exception as e:
         db.session.rollback()
         return jsonify({'error': 'Failed to update item', 'details': str(e)}), 500
@@ -363,21 +447,29 @@ def delete_item(item_id):
         except Exception:
             uid = user_id
         item = db.session.get(Item, item_id)
-        
+
         if not item:
             return jsonify({'error': 'Item not found'}), 404
-        
+
         # Check ownership
         if item.user_id != uid:
             return jsonify({'error': 'You can only delete your own items'}), 403
-        
-        # Soft delete
+
+        active = Transaction.query.filter(
+            Transaction.item_id == item.id, Transaction.status.in_(ACTIVE_TX_STATUSES)
+        ).first()
+        if active:
+            return jsonify({'error': 'This item is promised to a resident. Finish or cancel that hand-over first.'}), 400
+
+        # Soft delete; anyone still waiting is told the item was withdrawn.
+        _decline_open_requests(item.id, None, 'The owner removed this listing.')
+        item.status = 'cancelled'
         item.is_active = False
         item.updated_at = utc_now()
         db.session.commit()
-        
+
         return jsonify({'message': 'Item deleted successfully'}), 200
-    
+
     except Exception as e:
         db.session.rollback()
         return jsonify({'error': 'Failed to delete item', 'details': str(e)}), 500
@@ -401,7 +493,7 @@ def get_my_items():
             .order_by(Item.created_at.desc())
             .all()
         )
-        
+
         return jsonify({
             'count': len(items),
             'items': [item.to_dict() for item in items]
@@ -435,7 +527,7 @@ def upload_item_image(item_id):
             return jsonify({'error': 'No file uploaded'}), 400
         file = request.files['file']
 
-        images = item.images or []
+        images = list(item.images or [])  # copy: in-place edits of a JSON column are not saved
         if len(images) >= 5:
             return jsonify({'error': 'Maximum images reached (5)'}), 400
 
@@ -459,47 +551,52 @@ def upload_item_image(item_id):
 def create_transaction():
     """Create a transaction request (buy, borrow, or request donation)."""
     try:
-        user_id = get_jwt_identity()
-        user = db.session.get(User, user_id)
-        
+        user_id = _current_user_id()
+        user = db.session.get(User, user_id) if user_id else None
+
         if not user:
             return jsonify({'error': 'User not found'}), 404
         if user.is_under_18():
             return jsonify({'error': 'You must be 18 or older to initiate transactions'}), 403
-        
-        data = request.get_json()
-        
+
+        data = request.get_json(silent=True) or {}
+
         item_id = data.get('item_id')
-        buyer_notes = data.get('notes')
-        
+        buyer_notes = _clean_text(data.get('notes'), 'notes', 500, required=False)
+
         if not item_id:
             return jsonify({'error': 'item_id is required'}), 400
-        
+
         # Get item
         item = db.session.get(Item, item_id)
-        
+
         if not item:
             return jsonify({'error': 'Item not found'}), 404
-        
+
         if item.status != 'available':
             return jsonify({'error': 'Item is no longer available'}), 400
-        
+
         # Can't transact with yourself
         if item.user_id == user_id:
             return jsonify({'error': 'You cannot transact with your own item'}), 400
-        
+
         # Enforce municipality scoping: transactions only within user's registered municipality
         if not user.municipality_id or int(user.municipality_id) != int(item.municipality_id):
             return jsonify({'error': 'Transactions are limited to your municipality'}), 403
 
-        # Prevent duplicate pending/proposed requests for same item
-        existing_pending = (
+        # Several residents may ask for the same item; the owner chooses one.
+        # Each resident can have only one open request per item.
+        existing_mine = (
             Transaction.query
-            .filter(Transaction.item_id == item_id, Transaction.status.in_(['pending', 'awaiting_buyer']))
+            .filter(
+                Transaction.item_id == item_id,
+                Transaction.buyer_id == user_id,
+                Transaction.status.in_(OPEN_TX_STATUSES + ACTIVE_TX_STATUSES),
+            )
             .first()
         )
-        if existing_pending:
-            return jsonify({'error': 'This item already has a pending request'}), 400
+        if existing_mine:
+            return jsonify({'error': 'You already asked for this item'}), 400
 
         # Create transaction; keep item visible until seller proposes
         transaction = Transaction(
@@ -514,12 +611,14 @@ def create_transaction():
 
         db.session.add(transaction)
         db.session.commit()
-        
+
         return jsonify({
             'message': 'Transaction request created successfully',
             'transaction': transaction.to_dict()
         }), 201
-    
+
+    except ValidationError as e:
+        return jsonify({'error': e.message, 'field': e.field}), 400
     except Exception as e:
         db.session.rollback()
         return jsonify({'error': 'Failed to create transaction', 'details': str(e)}), 500
@@ -559,6 +658,9 @@ def propose_transaction(transaction_id):
             return jsonify({'error': 'Only the seller can propose pickup details'}), 403
         if tx.status != 'pending' and tx.status != 'awaiting_buyer':
             return jsonify({'error': 'Proposal not allowed in current status'}), 400
+        proposed_item = db.session.get(Item, tx.item_id)
+        if not proposed_item or proposed_item.status != 'available' or not proposed_item.is_active:
+            return jsonify({'error': 'This item is no longer available'}), 400
 
         tx.pickup_at = when_utc.replace(tzinfo=None)
         tx.pickup_location = pickup_location
@@ -592,13 +694,20 @@ def buyer_confirm_transaction(transaction_id):
         if not tx.pickup_at or not tx.pickup_location:
             return jsonify({'error': 'Pickup details are incomplete'}), 400
 
-        # Reserve the item and accept
+        # Reserve the item and accept. If another resident confirmed first, the
+        # item is already reserved and this request cannot go ahead.
         item = db.session.get(Item, tx.item_id)
-        if item and item.status == 'available':
-            item.status = 'reserved'
-            item.updated_at = utc_now()
+        if not item or not item.is_active or item.status != 'available':
+            tx.status = 'rejected'
+            tx.seller_notes = 'The item went to another resident.'
+            tx.updated_at = utc_now()
+            db.session.commit()
+            return jsonify({'error': 'Sorry, this item went to another resident.'}), 409
+        item.status = 'reserved'
+        item.updated_at = utc_now()
         tx.status = 'accepted'
         tx.updated_at = utc_now()
+        _decline_open_requests(item.id, tx.id, 'The item went to another resident.')
         db.session.commit()
         return jsonify({'message': 'Transaction accepted by buyer', 'transaction': tx.to_dict()}), 200
     except Exception as e:
@@ -669,17 +778,17 @@ def accept_transaction(transaction_id):
         if when_utc <= datetime.now(timezone.utc) + timedelta(minutes=5):
             return jsonify({'error': 'pickup_at must be at least 5 minutes in the future'}), 400
         transaction = db.session.get(Transaction, transaction_id)
-        
+
         if not transaction:
             return jsonify({'error': 'Transaction not found'}), 404
-        
+
         # Check if seller
         if transaction.seller_id != uid:
             return jsonify({'error': 'Only the seller can accept this transaction'}), 403
-        
+
         if transaction.status not in ['pending', 'awaiting_buyer']:
             return jsonify({'error': 'Transaction cannot be accepted in its current state'}), 400
-        
+
         # Store details and move to awaiting_buyer to require buyer confirmation
         transaction.pickup_at = when_utc.replace(tzinfo=None)
         transaction.pickup_location = pickup_location
@@ -698,9 +807,9 @@ def accept_transaction(transaction_id):
 
         db.session.commit()
         _notify_pickup_ready(transaction)
-        
+
         return jsonify({'message': 'Pickup details saved. Awaiting buyer confirmation.', 'transaction': transaction.to_dict()}), 200
-    
+
     except Exception as e:
         db.session.rollback()
         return jsonify({'error': 'Failed to accept transaction', 'details': str(e)}), 500
@@ -814,9 +923,13 @@ def tx_handover_seller(transaction_id: int):
         prev = tx.status
         tx.status = 'handed_over'
         tx.updated_at = utc_now()
-        # For lend, capture start date at handover
+        # For lend, capture start date at handover and the agreed return date
         if tx.transaction_type == 'lend' and not tx.borrow_start_date:
             tx.borrow_start_date = utc_now()
+        if tx.transaction_type == 'lend' and not tx.borrow_end_date:
+            lent_item = db.session.get(Item, tx.item_id)
+            if lent_item and lent_item.lend_duration_days:
+                tx.borrow_end_date = tx.borrow_start_date + timedelta(days=int(lent_item.lend_duration_days))
 
         db.session.commit()
         # Best-effort audit after main commit
@@ -838,7 +951,7 @@ def tx_handover_seller(transaction_id: int):
             current_app.logger.exception("Audit log write failed (log_tx_action)")
         return jsonify({'message': 'Handover marked by seller', 'transaction': tx.to_dict()}), 200
     except TransitionError as e:
-        return jsonify({'error': str(e)}), 400
+        return jsonify({'error': e.message, 'field': e.field}), 400
     except Exception as e:
         db.session.rollback()
         return jsonify({'error': 'Failed to mark handover', 'details': str(e)}), 500
@@ -881,7 +994,7 @@ def tx_handover_buyer(transaction_id: int):
             current_app.logger.exception("Audit log write failed (log_tx_action)")
         return jsonify({'message': 'Buyer confirmed receipt', 'transaction': tx.to_dict()}), 200
     except TransitionError as e:
-        return jsonify({'error': str(e)}), 400
+        return jsonify({'error': e.message, 'field': e.field}), 400
     except Exception as e:
         db.session.rollback()
         return jsonify({'error': 'Failed to confirm receipt', 'details': str(e)}), 500
@@ -925,7 +1038,7 @@ def tx_return_buyer(transaction_id: int):
             current_app.logger.exception("Audit log write failed (log_tx_action)")
         return jsonify({'message': 'Return marked by buyer', 'transaction': tx.to_dict()}), 200
     except TransitionError as e:
-        return jsonify({'error': str(e)}), 400
+        return jsonify({'error': e.message, 'field': e.field}), 400
     except Exception as e:
         db.session.rollback()
         return jsonify({'error': 'Failed to mark return', 'details': str(e)}), 500
@@ -977,7 +1090,7 @@ def tx_return_seller(transaction_id: int):
             current_app.logger.exception("Audit log write failed (log_tx_action)")
         return jsonify({'message': 'Return confirmed by seller', 'transaction': tx.to_dict()}), 200
     except TransitionError as e:
-        return jsonify({'error': str(e)}), 400
+        return jsonify({'error': e.message, 'field': e.field}), 400
     except Exception as e:
         db.session.rollback()
         return jsonify({'error': 'Failed to confirm return', 'details': str(e)}), 500
@@ -992,7 +1105,13 @@ def tx_complete(transaction_id: int):
         tx = db.session.get(Transaction, transaction_id)
         if not tx:
             return jsonify({'error': 'Transaction not found'}), 404
-        # Either party can complete after received for sell/donate to reduce friction
+        # Either party (and only they) can complete after receipt for sell/donate
+        try:
+            caller = int(user_id)
+        except (TypeError, ValueError):
+            caller = None
+        if caller not in (int(tx.buyer_id), int(tx.seller_id)):
+            return jsonify({'error': 'Only the two residents in this hand-over can complete it'}), 403
         if tx.transaction_type not in ('sell', 'donate'):
             return jsonify({'error': 'Complete is only for sell/donate'}), 400
         assert_status(tx, ['received'])
@@ -1029,7 +1148,7 @@ def tx_complete(transaction_id: int):
             current_app.logger.exception("Audit log write failed (log_tx_action)")
         return jsonify({'message': 'Transaction completed', 'transaction': tx.to_dict()}), 200
     except TransitionError as e:
-        return jsonify({'error': str(e)}), 400
+        return jsonify({'error': e.message, 'field': e.field}), 400
     except Exception as e:
         db.session.rollback()
         return jsonify({'error': 'Failed to complete transaction', 'details': str(e)}), 500

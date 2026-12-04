@@ -10,10 +10,10 @@ class TransferRequest(db.Model):
     __tablename__ = 'transfer_requests'
 
     id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
-    from_municipality_id = db.Column(db.Integer, db.ForeignKey('municipalities.id'), nullable=False)
-    to_municipality_id = db.Column(db.Integer, db.ForeignKey('municipalities.id'), nullable=False)
-    to_barangay_id = db.Column(db.Integer, db.ForeignKey('barangays.id'), nullable=False)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
+    from_municipality_id = db.Column(db.Integer, db.ForeignKey('municipalities.id'), nullable=False, index=True)
+    to_municipality_id = db.Column(db.Integer, db.ForeignKey('municipalities.id'), nullable=False, index=True)
+    to_barangay_id = db.Column(db.Integer, db.ForeignKey('barangays.id'), nullable=False, index=True)
     status = db.Column(db.String(20), default='pending')  # pending, approved, rejected, accepted
     notes = db.Column(db.Text, nullable=False)
     created_at = db.Column(db.DateTime, default=utc_now)
