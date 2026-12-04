@@ -337,7 +337,17 @@ class Config:
     # Shared secret for /internal/* endpoints called by Supabase pg_cron (32+ chars).
     # Empty disables them. Keep the same value in Supabase Vault.
     INTERNAL_CRON_SECRET = os.getenv('INTERNAL_CRON_SECRET', '')
-    
+
+    # Optional n8n add-on (integrations/n8n). When on, document request emails
+    # are handed to an n8n workflow; MunLink sends its own email only if n8n
+    # fails or never reports back. It stays off unless the flag is true, the URL
+    # is set and both secrets have 32+ characters. render.yaml never sets these.
+    N8N_WEBHOOK_ENABLED = os.getenv('N8N_WEBHOOK_ENABLED', 'false').strip().lower() in ('1', 'true', 'yes')
+    N8N_WEBHOOK_URL = os.getenv('N8N_WEBHOOK_URL', '').strip()
+    N8N_WEBHOOK_SECRET = os.getenv('N8N_WEBHOOK_SECRET', '')
+    N8N_CALLBACK_SECRET = os.getenv('N8N_CALLBACK_SECRET', '')
+    N8N_CALLBACK_TIMEOUT_MINUTES = int(os.getenv('N8N_CALLBACK_TIMEOUT_MINUTES', '30'))
+
     # QR Codes
     # Default to WEB_URL + /verify, or use QR_BASE_URL if set
     QR_BASE_URL = os.getenv('QR_BASE_URL') or None  # Will fallback to WEB_URL + /verify
