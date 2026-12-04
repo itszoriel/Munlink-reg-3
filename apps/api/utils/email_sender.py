@@ -1,22 +1,25 @@
-"""Email sending utility for verification and notification emails.
+"""Email sending for verification and notification emails.
 
-Supports both:
-- SMTP (for development with Gmail)
-- SendGrid API (for production on Render free tier where SMTP is blocked)
-
-The system automatically chooses:
-- SendGrid if SENDGRID_API_KEY is configured
-- SMTP if SMTP_SERVER is configured (fallback for development)
+Production sends through Brevo's transactional email API over HTTPS
+(BREVO_API_KEY). Render's free plan blocks SMTP ports, so there is no SMTP
+path. When no key is set in debug or testing, the email is written to the log
+instead of being sent, so local development never emails real people.
 """
-import smtplib
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
+import base64
+
 import requests
-import json
 from flask import current_app
 
+BREVO_URL = 'https://api.brevo.com/v3/smtp/email'
 
-def _send_via_smtp(
+
+def _mask(address: str) -> str:
+    """Hide most of an email address in logs (j***@example.com)."""
+    name, _, domain = (address or '').partition('@')
+    return f"{name[:1]}***@{domain}" if domain else '***'
+
+
+def _send_via_brevo(
     to_email: str,
     subject: str,
     body: str,
@@ -24,138 +27,39 @@ def _send_via_smtp(
     attachment_name: str = None,
     html_content: str = None,
 ) -> None:
-    """Send email via SMTP (for development with Gmail) with optional HTML and PDF attachment."""
+    """Send one email with Brevo's API, with optional HTML and PDF attachment."""
     app = current_app
-    smtp_server = app.config.get('SMTP_SERVER')
-    smtp_port = app.config.get('SMTP_PORT', 587)
-    smtp_username = app.config.get('SMTP_USERNAME')
-    smtp_password = app.config.get('SMTP_PASSWORD')
-    from_email = app.config.get('FROM_EMAIL') or smtp_username
-    app_name = app.config.get('APP_NAME', 'MunLink Zambales')
-
-    if not smtp_server:
-        raise RuntimeError("SMTP_SERVER is not configured")
-    if not smtp_username or not smtp_password:
-        raise RuntimeError("SMTP_USERNAME and SMTP_PASSWORD are required for SMTP")
-    if not from_email:
-        raise RuntimeError("FROM_EMAIL is not configured")
-
-    current_app.logger.info(f"Attempting to send email to {to_email} via SMTP ({smtp_server}:{smtp_port})")
-
-    try:
-        from email.mime.application import MIMEApplication
-
-        # Create message
-        msg = MIMEMultipart()
-        msg['From'] = f"{app_name} <{from_email}>"
-        msg['To'] = to_email
-        msg['Subject'] = subject
-        if html_content:
-            alternative = MIMEMultipart('alternative')
-            if body:
-                alternative.attach(MIMEText(body, 'plain'))
-            alternative.attach(MIMEText(html_content, 'html'))
-            msg.attach(alternative)
-        else:
-            msg.attach(MIMEText(body or "", 'plain'))
-
-        # Attach PDF if provided
-        if attachment_data and attachment_name:
-            pdf_part = MIMEApplication(attachment_data, _subtype='pdf')
-            pdf_part.add_header('Content-Disposition', 'attachment', filename=attachment_name)
-            msg.attach(pdf_part)
-
-        # Connect and send
-        with smtplib.SMTP(smtp_server, smtp_port) as server:
-            server.starttls()
-            server.login(smtp_username, smtp_password)
-            server.sendmail(from_email, to_email, msg.as_string())
-
-        current_app.logger.info(f"Email sent successfully to {to_email} via SMTP")
-    except smtplib.SMTPAuthenticationError as e:
-        error_msg = f"SMTP authentication failed: {e}"
-        current_app.logger.error(error_msg)
-        raise RuntimeError(error_msg) from e
-    except smtplib.SMTPException as e:
-        error_msg = f"SMTP error: {e}"
-        current_app.logger.error(error_msg)
-        raise RuntimeError(error_msg) from e
-    except Exception as e:
-        error_msg = f"Failed to send email via SMTP: {e}"
-        current_app.logger.error(error_msg)
-        raise RuntimeError(error_msg) from e
-
-
-def _send_via_sendgrid(
-    to_email: str,
-    subject: str,
-    body: str,
-    attachment_data: bytes = None,
-    attachment_name: str = None,
-    html_content: str = None,
-) -> None:
-    """Send email via SendGrid API (works on Render free tier) with optional HTML and PDF attachment."""
-    import base64
-    app = current_app
-    api_key = app.config.get('SENDGRID_API_KEY')
     from_email = app.config.get('FROM_EMAIL')
-    app_name = app.config.get('APP_NAME', 'MunLink Zambales')
-
-    if not api_key:
-        raise RuntimeError("SENDGRID_API_KEY is not configured")
-
     if not from_email:
         raise RuntimeError("FROM_EMAIL is not configured")
-
-    url = "https://api.sendgrid.com/v3/mail/send"
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json"
-    }
-    contents = []
-    if body:
-        contents.append({"type": "text/plain", "value": body})
-    if html_content:
-        contents.append({"type": "text/html", "value": html_content})
-    if not contents:
-        contents.append({"type": "text/plain", "value": ""})
 
     payload = {
-        "personalizations": [{"to": [{"email": to_email}]}],
-        "from": {"email": from_email, "name": app_name},
+        "sender": {"email": from_email, "name": app.config.get('FROM_NAME') or app.config.get('APP_NAME', 'MunLink Zambales')},
+        "to": [{"email": to_email}],
         "subject": subject,
-        "content": contents,
     }
-
-    # Add PDF attachment if provided
+    if body or not html_content:
+        payload["textContent"] = body or " "
+    if html_content:
+        payload["htmlContent"] = html_content
     if attachment_data and attachment_name:
-        base64_content = base64.b64encode(attachment_data).decode('utf-8')
-        payload["attachments"] = [{
-            "content": base64_content,
-            "type": "application/pdf",
-            "filename": attachment_name,
-            "disposition": "attachment"
+        payload["attachment"] = [{
+            "content": base64.b64encode(attachment_data).decode('ascii'),
+            "name": attachment_name,
         }]
 
-    current_app.logger.info(f"Attempting to send email to {to_email} via SendGrid API")
-
+    headers = {
+        "api-key": app.config['BREVO_API_KEY'],
+        "accept": "application/json",
+        "content-type": "application/json",
+    }
     try:
-        response = requests.post(url, headers=headers, json=payload, timeout=30)
-        # SendGrid returns 202 Accepted on success
-        if response.status_code not in [200, 201, 202]:
-            error_msg = f"SendGrid API error: {response.status_code}"
-            try:
-                error_detail = response.json()
-                error_msg += f" - {json.dumps(error_detail)}"
-            except:
-                error_msg += f" - {response.text[:200]}"
-            current_app.logger.error(error_msg)
-            raise RuntimeError(error_msg)
-        current_app.logger.info(f"Email sent successfully to {to_email} via SendGrid")
-    except requests.exceptions.RequestException as e:
-        error_msg = f"SendGrid API request failed: {e}"
-        current_app.logger.error(error_msg)
-        raise RuntimeError(error_msg) from e
+        response = requests.post(BREVO_URL, headers=headers, json=payload, timeout=30)
+    except requests.exceptions.RequestException as exc:
+        raise RuntimeError(f"Brevo API request failed: {exc}") from exc
+    if response.status_code not in (200, 201, 202):
+        raise RuntimeError(f"Brevo API error: {response.status_code} - {response.text[:300]}")
+    app.logger.info("Email sent to %s via Brevo", _mask(to_email))
 
 
 def _send_email(
@@ -166,67 +70,19 @@ def _send_email(
     attachment_name: str = None,
     html_content: str = None,
 ) -> None:
-    """
-    Send email using the best available method with optional HTML or PDF attachment.
-
-    Priority:
-    1. SendGrid API (if SENDGRID_API_KEY is set) - preferred for production
-    2. SMTP (if SMTP_SERVER is set) - for development with Gmail
-    """
+    """Send an email through Brevo, or log it locally when no key is set."""
     app = current_app
-
-    sendgrid_error = None
-
-    # Try SendGrid first (production)
-    if app.config.get('SENDGRID_API_KEY'):
-        current_app.logger.debug("Using SendGrid for email delivery")
-        try:
-            _send_via_sendgrid(
-                to_email,
-                subject,
-                body,
-                attachment_data,
-                attachment_name,
-                html_content=html_content,
-            )
-            return
-        except Exception as exc:
-            # Capture SendGrid failure so we can fall back to SMTP if available
-            sendgrid_error = exc
-            current_app.logger.warning(
-                "SendGrid delivery failed, attempting SMTP fallback if configured: %s",
-                exc,
-            )
-
-    # Fall back to SMTP (development or when SendGrid quota is exhausted)
-    if app.config.get('SMTP_SERVER'):
-        current_app.logger.debug("Using SMTP for email delivery")
-        try:
-            _send_via_smtp(
-                to_email,
-                subject,
-                body,
-                attachment_data,
-                attachment_name,
-                html_content=html_content,
-            )
-            return
-        except Exception as exc:
-            if sendgrid_error:
-                raise RuntimeError(
-                    f"SendGrid failed ({sendgrid_error}); SMTP fallback failed ({exc})"
-                ) from exc
-            raise
-
-    # No email provider configured
-    if sendgrid_error:
-        # Preserve the SendGrid error when nothing else is configured
-        raise sendgrid_error
-
-    raise RuntimeError(
-        "No email provider configured. "
-        "Set SENDGRID_API_KEY for production or SMTP_SERVER/SMTP_USERNAME/SMTP_PASSWORD for development."
-    )
+    if app.config.get('BREVO_API_KEY'):
+        _send_via_brevo(to_email, subject, body, attachment_data, attachment_name, html_content=html_content)
+        return
+    if app.debug or app.testing:
+        app.logger.info(
+            "BREVO_API_KEY not set; email not sent (local mode).\nTo: %s\nSubject: %s\n\n%s%s",
+            to_email, subject, body or '(HTML only)',
+            f"\n[attachment: {attachment_name}]" if attachment_name else '',
+        )
+        return
+    raise RuntimeError("No email provider configured. Set BREVO_API_KEY and FROM_EMAIL.")
 
 
 def send_email(

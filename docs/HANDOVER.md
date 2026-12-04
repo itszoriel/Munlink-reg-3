@@ -1,6 +1,6 @@
 # Handover plan: transferring MunLink Zambales to the local government
 
-MunLink Zambales is a student/developer project. It is not an official service of the Province of Zambales or any of its municipalities. While it stays a project, it runs on the developer's personal accounts: a personal Gmail and mobile number for support, a personal bank QR for manual payments, and personal Stripe, SendGrid, Render, Supabase and GitHub accounts.
+MunLink Zambales is a student/developer project. It is not an official service of the Province of Zambales or any of its municipalities. While it stays a project, it runs on the developer's personal accounts: a personal Gmail and mobile number for support, a personal bank QR for manual payments, and personal Brevo, Render, Supabase and GitHub accounts.
 
 This document lists every one of those dependencies and the steps to move them to the local government if the officials decide to adopt the system. Work through it in order. Nothing here should be done before there is a written agreement (Phase 0).
 
@@ -13,7 +13,7 @@ This document lists every one of those dependencies and the steps to move them t
 | 1 | Support email and phone shown to the public | `apps/web/src/pages/About.tsx` (support panel), `PrivacyPolicy.tsx` section 10, `TermsOfService.tsx` section 9 | Developer's personal Gmail and mobile | Official office contact (MIS/ICT office or PIO) |
 | 2 | Manual payment QR image | `apps/api/public/payment/paymentQR_fallback.jpg` (committed), path set by `MANUAL_QR_IMAGE_PATH` | Developer's personal bank account (InstaPay QR) | Treasurer's official collection account, or removed |
 | 3 | Manual payment "pay to" number and name | `render.yaml` → `MANUAL_PAY_TO_NUMBER`; `MANUAL_PAY_TO_NAME` (env) | Developer's mobile number | Treasurer's account details |
-| 5 | Outgoing email (verification, payment IDs, notices) | `SENDGRID_API_KEY`, `FROM_EMAIL` (Render env) | Developer's SendGrid account and sender | LGU SendGrid (or other provider) with an official sender address on an LGU domain |
+| 5 | Outgoing email (verification, payment IDs, notices) | `BREVO_API_KEY`, `FROM_EMAIL` (Render env) | Developer's Brevo account and sender | LGU Brevo account (or another email API) with an official sender address on an LGU domain |
 | 6 | Source code | GitHub repository (public), developer's account | Developer | LGU or provincial GitHub organisation (or a private copy) |
 | 7 | Hosting: API, resident site, admin site | Render (free plan), `render.yaml` blueprint | Developer's Render account | LGU hosting account, on a paid plan or government cloud |
 | 8 | Database, file storage, Vault, scheduled jobs | Supabase project (Postgres, `munlink-files` and `munlinkprivate-files` buckets, `pg_cron`) | Developer's Supabase account | LGU-owned Supabase organisation or equivalent Postgres plus object storage |
@@ -70,7 +70,7 @@ These answers change the rest of the plan, so get them in writing before any tra
 
 - [ ] Replace the support email and phone in `About.tsx`, `PrivacyPolicy.tsx` and `TermsOfService.tsx` with the support desk from decision 6.
 - [ ] Rewrite the Privacy Policy with the LGU as personal information controller, the DPO's contact details, the retention period (`ID_RETENTION_DAYS`) and how residents can exercise their Data Privacy Act rights. Ask the LGU's legal office to review the Terms of Service.
-- [ ] Set up the email provider on the official domain (SPF, DKIM, DMARC). Set `FROM_EMAIL` to an official no-reply address and `SENDGRID_API_KEY` to the LGU's key.
+- [ ] Set up the email provider on the official domain (SPF, DKIM, DMARC). Set `FROM_EMAIL` to an official no-reply address and `BREVO_API_KEY` to the LGU's key.
 - [ ] Add a short line in the site footer naming the operating office.
 
 ### Phase 4: Data and accounts
@@ -87,8 +87,8 @@ These answers change the rest of the plan, so get them in writing before any tra
 
 - [ ] Rotate every secret in section 1, item 16. Generate the new values on the LGU side.
 - [ ] Remove the developer from GitHub, the host, Supabase, the email provider and the payment accounts, unless the support agreement keeps a limited role.
-- [ ] Shut down or delete the developer's Render services, Supabase project and SendGrid sender.
-- [ ] Revoke the developer's API keys at SendGrid and PhilSMS.
+- [ ] Shut down or delete the developer's Render services, Supabase project and Brevo sender.
+- [ ] Revoke the developer's API keys at Brevo and PhilSMS.
 - [ ] Check the audit log (`/audit-log` in admin) to confirm the developer's accounts no longer act.
 
 ### Phase 6: Go-live checks

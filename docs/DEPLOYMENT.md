@@ -41,7 +41,7 @@ Only the API uses free instance hours (about 744 of 750 per month); static sites
 - `JWT_SECRET_KEY`
 - `ADMIN_SECRET_KEY`
 
-Common production integrations include `SENDGRID_API_KEY`, `FROM_EMAIL`, `SUPABASE_*`, `MANUAL_QR_*`, and `PHILSMS_*`.
+Common production integrations include `BREVO_API_KEY`, `FROM_EMAIL` (a verified Brevo sender), `SUPABASE_*`, `MANUAL_QR_*`, and `PHILSMS_*`.
 
 ### Frontend URL configuration
 

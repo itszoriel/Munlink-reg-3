@@ -9,7 +9,7 @@ Browser
   |-- apps/web   ----\
   |-- apps/admin -----+--> apps/api --> PostgreSQL
                               |-----> Supabase Storage or local uploads
-                              |-----> SendGrid or SMTP
+                              |-----> Brevo email API
                               |-----> PhilSMS
                               `-----> QR Ph proof review / pay at office
 ```
@@ -85,4 +85,4 @@ Endpoints accepting images or proofs should support `multipart/form-data` and JS
 
 Domain actions enqueue `NotificationOutbox` rows. Inline delivery attempts provide immediate feedback; `apps/api/scripts/notification_worker.py` retries outstanding rows. Claim-and-lease behavior prevents the inline path and worker from delivering the same row twice.
 
-Email uses SendGrid when configured and otherwise SMTP. SMS uses the configured provider and should fail without breaking the underlying user action.
+Email goes through the Brevo API (HTTPS); without a key, debug and tests log emails instead. SMS uses the configured provider and should fail without breaking the underlying user action.
